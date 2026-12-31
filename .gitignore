@@ -6,4 +6,5 @@ data/
 !.env.example
 coverage/
 .blog-test-*/
+dist-pages/
 npm-debug.log*

@@ -26,6 +26,14 @@ npm.cmd start
 
 页眉的「字风」可切换旧印刷、宋体、楷体，偏好保存在当前浏览器。只使用设备上已有的字体：旧印刷优先尝试霞鹜文楷，缺少时回退到系统楷体或宋体，所以不同设备看到的字形可能不完全相同。旧纸纹理和手记插图由 CSS 与内联 SVG 绘制，不另外下载字体或装饰图片。通过项目的 Caddy 模板上线时，会为支持的客户端启用传输压缩。
 
+## GitHub Pages 静态版
+
+执行 `npm ci` 与 `npm run build:pages`，在本机生成 `dist-pages/`。它是纯静态站点，支持 GitHub Pages 的仓库子路径和文章直达链接，不需要 Node 服务器。
+
+首次启用时，在 GitHub 仓库的 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。随后推送到 `main` 会自动构建和发布，也可以手动运行 **Publish GitHub Pages** 工作流。
+
+静态版没有写作后台。它只发布版本库内 `src/demo-articles.js` 中标记为 `published` 的文章，不读取 `.env`、本地数据目录或 COS。本地后台保存的文章不会自动同步到 Pages；需要上线的内容须明确纳入 Git，并由工作流重新发布。不要把私人草稿写进公开仓库。
+
 ## 腾讯云 COS
 
 使用私有存储桶和专用 CAM 子账号，不要使用主账号密钥或设置公有读写。在云端给应用注入下列环境变量（本地可通过不入 Git 的 `.env` 配置）：

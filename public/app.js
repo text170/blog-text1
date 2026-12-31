@@ -2,6 +2,9 @@
 
 const main = document.querySelector('#main');
 const adminNav = document.querySelector('.nav-admin');
+const staticTemplate = document.querySelector("#static-blog");
+const snapshot = staticTemplate ? JSON.parse(staticTemplate.content.textContent) : null;
+const siteHome = snapshot ? new URL(".", document.currentScript.src).pathname : "/";
 const siteTitle = '纸间 · Paper & Pixels';
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone: 'Asia/Shanghai' });
 let currentPage;
@@ -58,7 +61,7 @@ function publishedTime(value) {
   return node;
 }
 
-function articlePath(id) { return `/articles/${encodeURIComponent(String(id))}`; }
+function articlePath(id) { return `${siteHome}articles/${encodeURIComponent(String(id))}${snapshot ? "/" : ""}`; }
 
 // This is the only HTML sink for API data: both endpoints return server-sanitized rendered Markdown.
 function renderSanitizedMarkdown(prose, html) {
@@ -91,7 +94,7 @@ function title(text) { document.title = text ? `${text} · ${siteTitle}` : siteT
 
 function statePage(heading, message, type, retry) {
   const page = element('section', 'state-page');
-  page.append(anchor('← 返回首页', '/', 'back-link'), element('h1', '', heading), notice(message, type, retry));
+  page.append(anchor('← 返回首页', siteHome, 'back-link'), element('h1', '', heading), notice(message, type, retry));
   main.replaceChildren(page);
 }
 
@@ -163,7 +166,7 @@ async function home(signal) {
     results.setAttribute('aria-busy', 'true');
     results.replaceChildren(notice('正在载入文章…'));
     try {
-      const { articles } = await api('/api/articles', signal);
+      const { articles } = snapshot ?? await api('/api/articles', signal);
       if (signal.aborted) return;
       count.textContent = `共 ${articles.length} 篇`;
       if (articles.length) {
@@ -185,7 +188,7 @@ async function home(signal) {
 async function reading(id, signal) {
   statePage('文章', '正在载入文章…');
   try {
-    const { article } = await api(`/api${articlePath(id)}`, signal);
+    const { article } = snapshot ?? await api(`/api${articlePath(id)}`, signal);
     if (signal.aborted) return;
     title(article.title);
     const page = element('article', 'reading-page');
@@ -196,7 +199,7 @@ async function reading(id, signal) {
     if (article.summary) head.append(element('p', '', article.summary));
     const prose = element('div', 'prose');
     renderSanitizedMarkdown(prose, article.html);
-    page.append(anchor('← 返回文章列表', '/#articles', 'back-link'), head, prose);
+    page.append(anchor('← 返回文章列表', `${siteHome}#articles`, 'back-link'), head, prose);
     main.replaceChildren(page);
   } catch (error) {
     if (signal.aborted) return;
@@ -550,6 +553,12 @@ async function renderRoute(moveFocus = false) {
   const path = routePath(location.pathname);
   const { signal } = controller;
   title();
+  if (snapshot) {
+    if (snapshot.article) await reading(snapshot.article.id, signal);
+    else await home(signal);
+    if (!signal.aborted) focusLocation(moveFocus);
+    return;
+  }
   if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
   else adminNav.removeAttribute('aria-current');
   if (path === '/') {
@@ -572,7 +581,7 @@ async function renderRoute(moveFocus = false) {
 }
 
 document.addEventListener('click', (event) => {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (snapshot || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = event.target.closest('a[href]');
   if (!link || link.target || link.hasAttribute('download')) return;
   const url = new URL(link.href);
