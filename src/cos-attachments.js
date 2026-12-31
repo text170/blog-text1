@@ -2,6 +2,7 @@
 
 const { randomUUID } = require("node:crypto");
 const { attachmentKey, types, maxFileSize, validateOwner } = require("./attachment-format");
+const { validPacking, packAttachment, unpackAttachment } = require("./attachment-packing");
 
 class CosAttachmentError extends Error {
   constructor() {
@@ -37,15 +38,25 @@ function checkMetadata({ key, name, type, size, createdAt }) {
   return { key, name, type, size, createdAt };
 }
 
-function metadata(key, headers) {
+function record(key, headers) {
   const encoded = headers?.["x-cos-meta-blog-name"];
   if (typeof encoded !== "string" || encoded.length > 1024) throw new CosAttachmentError();
   const name = Buffer.from(encoded, "base64url").toString("utf8");
   if (Buffer.from(name).toString("base64url") !== encoded) throw new CosAttachmentError();
-  return checkMetadata({
-    key, name, type: headers["content-type"], size: Number(headers["content-length"]),
+  const encoding = headers["x-cos-meta-blog-encoding"];
+  const originalSize = headers["x-cos-meta-blog-size"];
+  const storedSize = Number(headers["content-length"]);
+  if ((encoding === undefined) !== (originalSize === undefined)
+    || (originalSize !== undefined && !/^[1-9]\d*$/.test(originalSize))
+    || (headers["content-encoding"] && headers["content-encoding"] !== (encoding ?? "identity"))) {
+    throw new CosAttachmentError();
+  }
+  const attachment = checkMetadata({
+    key, name, type: headers["content-type"], size: originalSize === undefined ? storedSize : Number(originalSize),
     createdAt: headers["x-cos-meta-blog-created"],
   });
+  if (!validPacking(attachment, encoding, storedSize)) throw new CosAttachmentError();
+  return { attachment, encoding, storedSize };
 }
 
 function createCosAttachments(env, injectedClient) {
@@ -77,7 +88,7 @@ function createCosAttachments(env, injectedClient) {
 
     async function get(key) {
       const result = await request("headObject", target(key));
-      return result && metadata(key, result.headers);
+      return result && record(key, result.headers).attachment;
     }
 
     async function list() {
@@ -107,23 +118,32 @@ function createCosAttachments(env, injectedClient) {
       // Fetch metadata and bytes in the same response, capped at one byte over the allowed size.
       const row = await request("getObject", { ...target(key), Range: "bytes=0-" + maxFileSize, BodyType: "buffer" });
       if (!row) return null;
-      const attachment = metadata(key, row.headers);
+      const item = record(key, row.headers);
       const range = row.headers["content-range"];
-      if (!Buffer.isBuffer(row.Body) || row.Body.length !== attachment.size
-        || (range && range !== "bytes 0-" + (attachment.size - 1) + "/" + attachment.size)) throw new CosAttachmentError();
-      return { attachment, body: row.Body };
+      if (range && range !== "bytes 0-" + (item.storedSize - 1) + "/" + item.storedSize) throw new CosAttachmentError();
+      try {
+        return await unpackAttachment(item, row.Body);
+      } catch {
+        throw new CosAttachmentError();
+      }
     }
 
     async function put(fields, body) {
       const attachment = checkMetadata(fields);
       if (!Buffer.isBuffer(body) || body.length !== attachment.size) throw new CosAttachmentError();
+      const { bytes, encoding } = await packAttachment(attachment, body);
       // One private object per upload. A metadata sidecar could get out of sync with its body.
       await request("putObject", {
-        ...target(attachment.key), Body: body, ContentLength: body.length, ContentType: attachment.type,
+        ...target(attachment.key), Body: bytes, ContentLength: bytes.length, ContentType: attachment.type,
+        ...(encoding && { ContentEncoding: encoding }),
         Headers: {
           "x-cos-forbid-overwrite": "true",
           "x-cos-meta-blog-name": Buffer.from(attachment.name).toString("base64url"),
           "x-cos-meta-blog-created": attachment.createdAt,
+          ...(encoding && {
+            "x-cos-meta-blog-encoding": encoding,
+            "x-cos-meta-blog-size": String(attachment.size),
+          }),
         },
       });
       return attachment;

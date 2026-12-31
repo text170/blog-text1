@@ -1,5 +1,8 @@
 const express = require("express");
 const { randomUUID } = require("node:crypto");
+const { gunzip } = require("node:zlib");
+const { promisify } = require("node:util");
+const unpack = promisify(gunzip);
 const { createAuth, privateResponse } = require("./auth");
 const path = require("node:path");
 const { marked } = require("marked");
@@ -149,9 +152,15 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   });
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
 
-  function sendAttachment(file, res, download = false) {
+  function sendAttachment(file, req, res, download = false) {
     if (!file) return fail(res, 404, "未找到该附件。");
     if (download || !imageTypes.test(file.attachment.key)) res.attachment(file.attachment.name);
+    if (file.gzip) {
+      res.vary("Accept-Encoding");
+      if (req.get("Accept-Encoding") && req.acceptsEncodings("gzip", "identity") === "gzip") {
+        return res.type(file.attachment.type).set("Content-Encoding", "gzip").send(file.gzip);
+      }
+    }
     return res.type(file.attachment.type).send(file.body);
   }
 
@@ -170,7 +179,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
         return fail(res, 404, "未找到该附件。");
       }
     }
-    return sendAttachment(file, res);
+    return sendAttachment(file, req, res);
   });
 
   app.use("/api/articles", (req, res, next) => {
@@ -249,11 +258,24 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     if (req.get("X-Blog-Request") !== "1" || !req.is("application/octet-stream")) {
       return fail(res, 403, "附件上传必须携带博客请求标记。");
     }
+    const encoding = (req.get("Content-Encoding") || "identity").toLowerCase();
+    if (!["identity", "gzip"].includes(encoding)) return fail(res, 415, "不支持此附件编码。");
+    // Limit both the wire size and the decompressed bytes before validating the file signature.
+    req.packedUpload = encoding === "gzip";
+    if (req.packedUpload) delete req.headers["content-encoding"];
     next();
   }, express.raw({ type: "application/octet-stream", limit: maxFileSize, inflate: false }), async (req, res) => {
     let filename;
     try { filename = decodeURIComponent(req.get("X-Blog-Filename") ?? ""); }
     catch { return fail(res, 400, "附件文件名格式不正确。"); }
+    if (req.packedUpload) {
+      try {
+        req.body = await unpack(req.body, { maxOutputLength: maxFileSize });
+      } catch (error) {
+        if (error.code === "ERR_BUFFER_TOO_LARGE") return fail(res, 413, "附件解压后超过 10 MiB。");
+        return fail(res, 400, "附件传输数据不完整，请重新上传。");
+      }
+    }
     const info = await inspectUpload(filename, req.body);
     if (!info) return fail(res, 415, "仅支持有效的 JPEG、PNG、WebP、GIF、PDF 和 ZIP 附件。");
     const attachment = await serializeMediaChange(() => req.attachments.save(info, req.body));
@@ -294,7 +316,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   writer.get("/attachments/:key", async (req, res) => {
     const { key } = req.params;
     const file = attachmentKey.test(key) ? await req.attachments.read(key) : null;
-    return sendAttachment(file, res, req.query.download === "1");
+    return sendAttachment(file, req, res, req.query.download === "1");
   });
   writer.delete("/attachments/:key", (req, res) => serializeMediaChange(async () => {
     const { key } = req.params;

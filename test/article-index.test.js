@@ -108,16 +108,16 @@ test("article lists share media authorization, writes revoke access and deletes 
   assert.equal(lists, 1);
 
   // Finish a withdrawal after the permission check but before the file is sent.
-  const readFile = fs.readFile;
+  const open = fs.open;
   let withdraw;
-  const reader = t.mock.method(fs, "readFile", async (filename, ...options) => {
-    const result = await readFile(filename, ...options);
+  const reader = t.mock.method(fs, "open", async (filename, ...options) => {
+    const handle = await open(filename, ...options);
     if (filename.endsWith(path.join(key, "content"))) {
       withdraw = await request("/api/admin/articles/" + post.id, {
         method: "PUT", headers, body: JSON.stringify({ ...post, status: "draft", body: "withdrawn" }),
       });
     }
-    return result;
+    return handle;
   });
   const pending = await request(media);
   reader.mock.restore();

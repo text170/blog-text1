@@ -4,6 +4,7 @@ const { randomUUID } = require("node:crypto");
 
 const { attachmentKey, imageTypes, maxFileSize, types, inspectUpload, validateOwner } = require("./attachment-format");
 const { createCosAttachments } = require("./cos-attachments");
+const { validPacking, packAttachment, unpackAttachment } = require("./attachment-packing");
 
 function createAttachmentProvider(env = process.env, client) {
   const mode = env.BLOG_ATTACHMENT_STORAGE?.trim().toLowerCase() || "local";
@@ -28,18 +29,24 @@ function createLocalAttachmentStore(env, ownerId) {
     return path.join(root, key);
   }
 
-  async function get(key) {
+  async function record(key) {
     const file = path.join(directory(key), "metadata.json");
     try {
       const row = JSON.parse(await fs.readFile(file, "utf8"));
       const type = types[key.split(".").at(-1)];
+      const storedSize = row.encoding === undefined ? row.size : row.storedSize;
       if (row.key !== key || row.type !== type || typeof row.name !== "string" || typeof row.createdAt !== "string"
-        || !Number.isSafeInteger(row.size) || row.size < 1 || row.size > maxFileSize) throw new Error("Invalid attachment metadata");
-      return { key, type, name: row.name, createdAt: row.createdAt, size: row.size };
+        || !validPacking(row, row.encoding, storedSize)) throw new Error("Invalid attachment metadata");
+      const attachment = { key, type, name: row.name, createdAt: row.createdAt, size: row.size };
+      return { attachment, encoding: row.encoding, storedSize };
     } catch (error) {
       if (error.code === "ENOENT") return null;
       throw error;
     }
+  }
+
+  async function get(key) {
+    return (await record(key))?.attachment ?? null;
   }
 
   return {
@@ -55,24 +62,34 @@ function createLocalAttachmentStore(env, ownerId) {
       return results.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
     async read(key) {
-      const attachment = await get(key);
-      if (!attachment) return null;
-      const body = await fs.readFile(path.join(directory(key), "content")).catch((error) => {
+      const item = await record(key);
+      if (!item) return null;
+      const handle = await fs.open(path.join(directory(key), "content"), "r").catch((error) => {
         if (error.code === "ENOENT") return null;
         throw error;
       });
-      if (body && body.length !== attachment.size) throw new Error("Invalid attachment size");
-      return body ? { attachment, body } : null;
+      if (!handle) return null;
+      let bytes;
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size !== item.storedSize) throw new Error("Invalid attachment size");
+        bytes = await handle.readFile();
+      } finally {
+        await handle.close();
+      }
+      return unpackAttachment(item, bytes);
     },
     async save(info, body) {
       const { extension, ...fields } = info;
       const key = `${randomUUID()}.${extension}`;
       const attachment = { ...fields, key, createdAt: new Date().toISOString() };
+      const { bytes, encoding } = await packAttachment(attachment, body);
+      const row = encoding ? { ...attachment, encoding, storedSize: bytes.length } : attachment;
       await fs.mkdir(root, { recursive: true });
       const tmp = await fs.mkdtemp(path.join(root, ".upload-"));
       try {
-        await fs.writeFile(path.join(tmp, "content"), body, { flag: "wx", mode: 0o600 });
-        await fs.writeFile(path.join(tmp, "metadata.json"), JSON.stringify(attachment), { flag: "wx", mode: 0o600 });
+        await fs.writeFile(path.join(tmp, "content"), bytes, { flag: "wx", mode: 0o600 });
+        await fs.writeFile(path.join(tmp, "metadata.json"), JSON.stringify(row), { flag: "wx", mode: 0o600 });
         await fs.rename(tmp, directory(key));
       } finally {
         await fs.rm(tmp, { recursive: true, force: true });
