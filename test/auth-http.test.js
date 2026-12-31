@@ -53,6 +53,9 @@ async function site(t, env = {}) {
 
 test("storage entry points and registration policy", async t => {
   const { request, session, register } = await site(t);
+  const home = await (await request("/")).text();
+  assert.match(home, /href="\/storage"/);
+  assert.match(home, /href="\/admin"/);
   for (const url of ["/storage", "/admin/cos"]) assert.match(await (await request(url)).text(), /<html/i);
   assert.deepEqual(await session(), guest);
   await request("/api/objects", 401);

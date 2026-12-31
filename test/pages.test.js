@@ -18,12 +18,14 @@ test("GitHub Pages export includes public deep links only and uses relative path
   assert.ok(home.includes('href="./styles.css"'));
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
+  assert.ok(!home.includes('class="nav-storage"'));
   const expected = articles.filter((article) => article.status === "published");
   assert.deepEqual((await fs.readdir(path.join(out, "articles"))).sort(), expected.map(({ id }) => id).sort());
   for (const { id, title } of expected) {
     assert.ok(home.includes(`href="articles/${id}/"`));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
     assert.ok(page.includes('src="../../app.js"'));
+    assert.doesNotMatch(page, /class="nav-(admin|storage)"/);
     assert.ok(page.includes('href="../../feed.xml"'));
     assert.ok(feed.includes(`href="https://text170.github.io/blog-text1/articles/${id}/"`));
     assert.ok(page.includes(title));

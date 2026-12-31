@@ -1,7 +1,5 @@
 export function mountStudio(signal, ui) {
-  const { main, editing, title, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute } = ui;
-  const objects = /^\/admin\/cos\/?$/.test(location.pathname);
-  const label = objects ? '对象存储' : '写作后台';
+  const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged } = ui;
 
   function panelHeading(eyebrow, heading, description, level = 1) {
     const panel = element('div', 'panel-heading');
@@ -41,7 +39,6 @@ export function mountStudio(signal, ui) {
   }
 
   async function admin(signal) {
-    title(label);
     const page = element('section', 'admin-page');
     page.append(notice('正在检查登录状态…'));
     main.replaceChildren(page);
@@ -75,9 +72,7 @@ export function mountStudio(signal, ui) {
     password.required = true;
     const submit = element('button', 'button button--primary', '登录');
     submit.type = 'submit';
-    const heading = objects
-      ? panelHeading('04 / OBJECT STORAGE', label, '使用写作后台密码登录，管理本地模拟桶里的文件。')
-      : panelHeading('03 / THE STUDIO', label, '登录后可以直接排版、保存草稿和发布文章。');
+    const heading = panelHeading('03 / THE STUDIO', '写作后台', '登录后可以直接排版、保存草稿和发布文章。');
     form.append(heading, messages, username, field('后台密码', password), submit);
     page.replaceChildren(form);
     form.addEventListener('submit', async (event) => {
@@ -89,6 +84,7 @@ export function mountStudio(signal, ui) {
         const { authenticated } = await api('/api/admin/login', signal, 'POST', { password: password.value });
         if (signal.aborted) return;
         if (!authenticated) throw new Error('未能建立登录会话');
+        sessionChanged();
         password.value = '';
         await dashboard(page, signal);
       } catch (error) {
@@ -363,11 +359,6 @@ export function mountStudio(signal, ui) {
 
 
   async function dashboard(page, signal) {
-    if (objects) {
-      const { mountObjects } = await import('/objects.js');
-      if (signal.aborted) return;
-      return mountObjects(page, signal, ui, note => login(page, signal, note));
-    }
     const { default: writing } = await import('/writing-editor.bundle.js').catch(() => ({}));
     if (signal.aborted) return;
     const top = element('div', 'admin-top');
@@ -406,6 +397,7 @@ export function mountStudio(signal, ui) {
       try {
         await api('/api/admin/logout', signal, 'POST', {});
         if (!signal.aborted) {
+          sessionChanged();
           editorController?.abort();
           login(page, signal, notice('已退出登录。', 'good'));
         }
@@ -562,7 +554,7 @@ export function mountStudio(signal, ui) {
     }
 
     const actions = element('div', 'editor-actions');
-    actions.append(anchor('对象存储', '/admin/cos', 'button'), logout);
+    actions.append(anchor('对象存储', '/storage', 'button'), logout);
     top.append(panelHeading('03 / THE STUDIO', '写作后台', '直接在正文里排版，文章仍以 Markdown 保存。'), actions);
     sidebarHead.append(element('h2', '', '文章'), action('新建', () => {
       if (!saving && confirmLeaving()) {

@@ -54,6 +54,8 @@ button:disabled { cursor: wait; opacity: .65; }
 .site-nav { gap: clamp(12px, 2.6vw, 34px); margin-left: auto; font-size: 14px; font-weight: 650; white-space: nowrap; }
 .site-nav a { text-decoration: none; }
 .site-nav a:hover, .site-nav a[aria-current] { color: var(--orange); text-decoration: underline; }
+.site-nav .nav-storage { display: inline-flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid currentColor; border-radius: 3px 2px 5px 2px; background: var(--flecks), #f1deca; color: var(--orange); }
+.site-nav .nav-storage:hover, .site-nav .nav-storage[aria-current] { color: var(--white); background-color: var(--orange); border-color: var(--orange); text-decoration: none; }
 .site-nav .nav-admin { border: 1px solid var(--line); border-radius: 2px 5px 3px 2px; padding: 6px 12px; }
 .type-picker { display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .type-picker select { min-height: 34px; padding: 2px 5px; color: var(--ink); background: var(--white); border: 1px solid var(--line); border-radius: 3px; }
@@ -226,6 +228,11 @@ button:disabled { cursor: wait; opacity: .65; }
   .archive-filters { width: min(100%, 22rem); }
   .entries { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 780px) {
+  .masthead { flex-wrap: wrap; row-gap: 8px; padding-block: 10px; }
+  .site-nav:has(.nav-storage) { order: 1; width: 100%; }
+  .site-nav .nav-storage { margin-left: auto; }
+}
 @media (max-width: 620px) {
   .shell { width: calc(100% - 32px); }
   .masthead { min-height: 66px; flex-wrap: wrap; column-gap: 9px; row-gap: 5px; padding-block: 10px; }
@@ -234,7 +241,7 @@ button:disabled { cursor: wait; opacity: .65; }
   .brand-name { font-size: 19px; }
   .brand-name span { display: none; }
   .site-nav { gap: 10px; font-size: 13px; }
-  .site-nav .nav-admin { padding: 7px 8px; }
+  .site-nav .nav-admin, .site-nav .nav-storage { padding: 7px 8px; }
   .type-picker { margin-left: auto; }
   .hero { grid-template-columns: 1fr; padding-block: 32px; gap: 24px; }
   .hero h1 { font-size: clamp(2.8rem, 11.5vw, 4.4rem); }
@@ -254,6 +261,8 @@ button:disabled { cursor: wait; opacity: .65; }
   .archive-search, .archive-filters select { padding-inline: 6px; }
 }
 @media (max-width: 340px) {
+  .site-nav { gap: 8px; }
+  .site-nav .nav-storage svg, .site-nav .nav-admin span { display: none; }
   .archive-filters { grid-template-columns: 1fr auto; }
   .archive-search { grid-column: 1 / -1; }
 }

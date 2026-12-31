@@ -1,4 +1,4 @@
-const endpoint = '/api/admin/objects';
+const endpoint = '/api/objects';
 const folder = key => key.endsWith('/');
 const filename = key => key.replace(/\/$/, '').split('/').at(-1);
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
@@ -6,24 +6,162 @@ const size = n => n < 1024 ? n + ' B' : n < 1048576 ? +(n / 1024).toFixed(1) + '
 const downloadPath = key => endpoint + '/download?key=' + encodeURIComponent(key);
 const byName = new Intl.Collator('zh-CN', { numeric: true });
 
-export async function mountObjects(page, signal, ui, login) {
-  const { action, anchor, api, element, errorText, jsonResponse, notice } = ui;
-  const css = document.querySelector('link[href="/objects.css"]') || element('link');
+export async function mountStorage(signal, ui) {
+  const { main, adminNav, api, element, errorText, notice, renderRoute, sessionChanged } = ui;
+  const css = element('link');
   css.rel = 'stylesheet';
   css.href = '/objects.css';
-  if (!css.isConnected) {
-    document.head.append(css);
-    signal.addEventListener('abort', () => css.remove(), { once: true });
+  document.head.append(css);
+  signal.addEventListener('abort', () => css.remove(), { once: true });
+  const page = element('section', 'admin-page');
+  page.append(notice('正在检查登录状态…'));
+  main.replaceChildren(page);
+  let registrationEnabled;
+
+  function enter(user) {
+    adminNav.hidden = user.role !== 'admin';
+    return mountObjects(page, signal, ui, user, login);
   }
+
+  function login(note) {
+    adminNav.hidden = true;
+    const form = element('form', 'login-panel obj-login');
+    form.method = 'post';
+    form.noValidate = true;
+    form.innerHTML = `
+      <div class="panel-heading">
+        <p class="eyebrow">04 / OBJECT STORAGE</p>
+        <h1>对象存储</h1>
+        <span class="obj-stamp" aria-hidden="true">存 档</span>
+        <p>每个账号都有独立的文件空间。</p>
+      </div>
+      <div class="obj-modes" role="group" aria-label="账号操作">
+        <button type="button" aria-pressed="true">登录</button>
+        <button type="button" aria-pressed="false">注册</button>
+      </div>
+      <p class="obj-closed" hidden>暂未开放注册，已有账号可直接登录。</p>
+      <label class="field">
+        <span id="username-label">用户名</span>
+        <input name="username" autocomplete="username" spellcheck="false" autocapitalize="none" required aria-labelledby="username-label" aria-describedby="username-help">
+        <small id="username-help"></small>
+      </label>
+      <label class="field">
+        <span id="password-label">密码</span>
+        <input type="password" name="password" autocomplete="current-password" required aria-labelledby="password-label">
+        <small id="password-help" hidden>请输入 12–128 个字符。</small>
+      </label>
+      <label class="field" hidden>
+        <span>确认密码</span>
+        <input type="password" name="confirmation" autocomplete="new-password" disabled required>
+      </label>
+      <label class="obj-show"><input type="checkbox" name="reveal">显示密码</label>
+      <div class="obj-feedback" aria-live="polite"></div>
+      <button type="submit" class="button button--primary"></button>`;
+    const find = selector => form.querySelector(selector);
+    const modes = find('.obj-modes');
+    modes.hidden = !registrationEnabled;
+    find('.obj-closed').hidden = registrationEnabled;
+    const [signIn, signUp] = modes.children;
+    const { username, password, confirmation, reveal } = form.elements;
+    const messages = find('.obj-feedback');
+    const submit = find('[type="submit"]');
+    let registering;
+
+    function showPasswords() {
+      password.type = confirmation.type = reveal.checked ? 'text' : 'password';
+    }
+
+    function setMode(register) {
+      if (registering === register || submit.disabled) return;
+      registering = register;
+      signIn.setAttribute('aria-pressed', !register);
+      signUp.setAttribute('aria-pressed', register);
+      find('#username-help').textContent = register
+        ? '3–24 个汉字、英文字母、数字、下划线或短横线，不区分大小写。'
+        : '管理员请使用 admin 和原写作后台密码。';
+      find('#password-help').hidden = !register;
+      if (register) password.setAttribute('aria-describedby', 'password-help');
+      else password.removeAttribute('aria-describedby');
+      password.autocomplete = register ? 'new-password' : 'current-password';
+      confirmation.disabled = confirmation.closest('label').hidden = !register;
+      password.value = confirmation.value = '';
+      reveal.checked = false;
+      showPasswords();
+      submit.textContent = register ? '注册并进入' : '登录并进入';
+      messages.replaceChildren();
+    }
+
+    function invalid(input, text) {
+      messages.replaceChildren(notice(text, 'error'));
+      input.focus();
+      input.select();
+    }
+
+    reveal.onchange = showPasswords;
+    signIn.onclick = () => setMode(false);
+    signUp.onclick = () => setMode(true);
+    setMode(false);
+    if (note) messages.append(note);
+    page.replaceChildren(form);
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submit.disabled || signal.aborted) return;
+      const name = username.value.normalize('NFKC').trim().toLowerCase();
+      if (!name) return invalid(username, '请填写用户名。');
+      if (!password.value) return invalid(password, '请填写密码。');
+      if (registering) {
+        if (!/^[a-z0-9_\p{Unified_Ideograph}-]{3,24}$/u.test(name)) return invalid(username, '请按提示填写用户名。');
+        if (name === 'admin') return invalid(username, 'admin 是管理员专用账号，请换一个用户名。');
+        const length = [...password.value].length;
+        if (length < 12 || length > 128 || !password.value.trim()) return invalid(password, '密码应为 12–128 个字符，且不能全为空白。');
+        if (password.value !== confirmation.value) return invalid(confirmation, '两次输入的密码不一致。');
+      }
+      const verb = registering ? '注册' : '登录';
+      const path = registering ? '/api/auth/register' : '/api/auth/login';
+      submit.disabled = true;
+      messages.replaceChildren(notice('正在' + verb + '…'));
+      try {
+        const result = await api(path, signal, 'POST', { username: name, password: password.value });
+        if (signal.aborted) return;
+        if (!result.authenticated || !result.user) throw new Error('未能建立登录会话。');
+        password.value = confirmation.value = '';
+        sessionChanged();
+        await enter(result.user);
+      } catch (error) {
+        if (signal.aborted) return;
+        invalid(registering ? username : password, errorText(error, verb + '失败'));
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
+  try {
+    const session = await api('/api/auth/session', signal);
+    if (signal.aborted) return;
+    registrationEnabled = session.registrationEnabled;
+    if (session.authenticated && session.user) await enter(session.user);
+    else login();
+  } catch (error) {
+    if (!signal.aborted) page.replaceChildren(notice(errorText(error, '无法打开对象存储'), 'error', () => void renderRoute()));
+  }
+}
+
+async function mountObjects(page, signal, ui, user, login) {
+  const { action, anchor, api, element, errorText, jsonResponse, notice, sessionChanged } = ui;
   const panel = element('section', 'objects');
   // Static markup only. All object names and messages below use textContent.
   panel.innerHTML = `
     <div class="obj-heading">
       <div><p class="eyebrow">04 / OBJECT STORAGE</p><h1>对象存储 <span>本地模拟</span></h1></div>
-      <div class="obj-actions"><a class="back-link" href="/admin">← 写作后台</a><button class="button" id="obj-exit">退出登录</button></div>
+      <div class="obj-actions">
+        <span class="obj-identity"><strong></strong><span class="badge"></span></span>
+        <button class="button" id="obj-exit">退出登录</button>
+      </div>
     </div>
     <div class="obj-summary">
-      <div><strong>本地存储桶</strong><p>文件仅保存在本机，与博客文章和附件库分开存放。</p></div>
+      <div><strong>我的存储空间</strong><p>文件保存在本站服务器上，与博客文章和附件库分开存放。</p></div>
       <div class="obj-volume"><span id="obj-usage">正在读取容量…</span><progress value="0" max="1" aria-label="已使用空间"></progress></div>
     </div>
     <div class="obj-bar">
@@ -45,6 +183,8 @@ export async function mountObjects(page, signal, ui, login) {
     </section>`;
   page.replaceChildren(panel);
   const find = selector => panel.querySelector(selector);
+  find('.obj-identity strong').textContent = user.username;
+  find('.obj-identity .badge').textContent = user.role === 'admin' ? '管理员' : '普通用户';
   const list = find('.obj-list');
   const search = find('#obj-search');
   const sort = find('#obj-sort');
@@ -311,8 +451,11 @@ export async function mountObjects(page, signal, ui, login) {
   picker.onchange = () => { upload(picker.files); picker.value = ''; };
   search.oninput = sort.onchange = render;
   find('#obj-exit').onclick = () => run(async () => {
-    await api('/api/admin/logout', signal, 'POST', {});
-    if (active()) login(notice('已退出登录。', 'good'));
+    await api('/api/auth/logout', signal, 'POST', {});
+    if (active()) {
+      sessionChanged();
+      login(notice('已退出登录。', 'good'));
+    }
   });
   panel.addEventListener('dragover', event => {
     event.preventDefault();

@@ -2,8 +2,10 @@
 
 const main = document.querySelector('#main');
 const adminNav = document.querySelector('.nav-admin');
+const storageNav = document.querySelector('.nav-storage');
 const staticTemplate = document.querySelector("#static-blog");
 const snapshot = staticTemplate ? JSON.parse(staticTemplate.content.textContent) : null;
+const sessionChanges = !snapshot && 'BroadcastChannel' in window ? new BroadcastChannel('paper-pixels:session') : null;
 const siteHome = snapshot ? new URL(".", document.currentScript.src).pathname : "/";
 const siteTitle = '纸间 · Paper & Pixels';
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone: 'Asia/Shanghai' });
@@ -351,14 +353,26 @@ function confirmLeaving() {
   return !editing.hasChanges() || window.confirm('当前文章有未保存的修改。确定要离开编辑吗？');
 }
 
-async function admin(signal) {
+function isStorage(path) {
+  return path === '/storage' || path === '/admin/cos';
+}
+
+async function privatePage(signal, storage) {
+  const label = storage ? '对象存储' : '写作后台';
+  title(label);
+  main.replaceChildren();
+  // Cookies are shared across tabs. Never leave the previous account's files on screen.
+  sessionChanges?.addEventListener('message', () => {
+    if (!editing.hasChanges()) void renderRoute();
+  }, { signal });
   try {
-    const { mountStudio } = await import('/studio.js');
-    if (!signal.aborted) await mountStudio(signal, {
-      main, editing, title, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute,
+    const mount = storage ? (await import('/objects.js')).mountStorage : (await import('/studio.js')).mountStudio;
+    if (!signal.aborted) await mount(signal, {
+      main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute,
+      adminNav, sessionChanged: () => sessionChanges?.postMessage(null),
     });
   } catch (error) {
-    if (!signal.aborted) statePage('无法加载写作后台', errorText(error, '载入失败'), 'error', () => void renderRoute());
+    if (!signal.aborted) statePage('无法加载' + label, errorText(error, '载入失败'), 'error', () => void renderRoute());
   }
 }
 
@@ -393,16 +407,19 @@ async function renderRoute(moveFocus = false) {
     if (!signal.aborted) focusLocation(moveFocus);
     return;
   }
-  const studio = path === '/admin' || path === '/admin/cos';
-  if (studio) adminNav.setAttribute('aria-current', 'page');
+  const storage = isStorage(path);
+  adminNav.hidden = storage;
+  if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
   else adminNav.removeAttribute('aria-current');
+  if (storage) storageNav.setAttribute('aria-current', 'page');
+  else storageNav.removeAttribute('aria-current');
   if (path === '/') {
     const ready = home(signal);
     focusLocation(moveFocus);
     await ready;
     return;
   }
-  if (studio) await admin(signal);
+  if (path === '/admin' || storage) await privatePage(signal, storage);
   else {
     const match = /^\/articles\/([^/]+)$/.exec(path);
     let id;
@@ -422,7 +439,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.search) return;
   const path = routePath(url.pathname);
-  if (path !== '/' && path !== '/admin' && path !== '/admin/cos' && !/^\/articles\/[^/]+$/.test(path)) return;
+  if (path !== '/' && path !== '/admin' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
   if (path === routePath(location.pathname)) return;
   event.preventDefault();
   if (!confirmLeaving()) return;
@@ -438,5 +455,15 @@ window.addEventListener('popstate', () => {
   if (routePath(location.pathname) === routePath(activeLocation.pathname)) return;
   if (confirmLeaving()) void renderRoute(true);
   else history.pushState({}, '', activeLocation);
+});
+// A history restore can bypass initial loading and reuse an obsolete session.
+window.addEventListener('pagehide', () => {
+  if (!snapshot && isStorage(routePath(location.pathname))) {
+    currentPage.abort();
+    main.replaceChildren();
+  }
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted && !snapshot && isStorage(routePath(location.pathname))) void renderRoute();
 });
 void renderRoute();

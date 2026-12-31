@@ -90,7 +90,7 @@ function staticPage(template, data, base) {
     ? `<article class="reading-page"><a href="../../#articles">← 返回文章列表</a><h1>${escapeHtml(data.article.title)}</h1><div class="prose">${data.article.html}</div></article>`
     : `<section class="archive" id="articles"><h1>最新文章</h1><ul>${data.articles.map(({ id, title }) => `<li><a href="articles/${id}/">${escapeHtml(title)}</a></li>`).join("")}</ul></section>`;
   return template
-    .replace(/^[^\S\r\n]*<a class="nav-admin"[^\r\n]+\r?\n/m, "")
+    .replace(/^[^\S\r\n]*<a class="nav-(?:admin|storage)"[^\r\n]+\r?\n/gm, "")
     .replaceAll(/(href|src)="\/(?!\/)/g, (_, attr) => `${attr}="${base}`)
     .replace(/<title>.*?<\/title>/, () => `<title>${escapeHtml(title)}</title>`)
     .replace(/<noscript>.*?<[/]noscript>/, () => fallback)
