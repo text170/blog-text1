@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { once } = require("node:events");
 const { createApp } = require("../src/server");
+const { createAttachmentStore } = require("../src/attachments");
 
 const moods = ["开心", "平静", "期待", "感动", "疲惫", "焦虑", "难过", "生气"];
 const note = { mood: "平静", body: "## 雨后\n\n**只写给自己** 🌱\n\n- 散步\n- 读书\n" };
@@ -42,7 +43,7 @@ async function site(t, env = {}) {
   }
   const list = async cookie => (await request("/api/moods", 200, { cookie })).json();
   const add = async (cookie, body) => (await (await request("/api/moods", 201, { cookie, body })).json()).entry;
-  return { request, register, list, add };
+  return { request, register, list, add, dir };
 }
 
 test("the journal shell is public but all mood requests require a session and writes require marked JSON", async t => {
@@ -53,8 +54,12 @@ test("the journal shell is public but all mood requests require a session and wr
   const entry = await add(cookie, { ...note, account: "alice" });
   const url = `/api/moods/${entry.id}`;
   await request(`${url}/download`, 401);
+  await request("/api/moods/friends/alice", 401);
+  await request("/api/moods?account=bob", 409, { cookie });
+  await request(`${url}/download?account=bob`, 409, { cookie });
   const writes = [
     ["POST", "/api/moods", note],
+    ["PUT", "/api/moods/profile", { mood: "平静", visibility: "friends" }],
     ["PUT", url, { ...note, mood: "开心", updatedAt: entry.updatedAt }],
     ["DELETE", url, { updatedAt: entry.updatedAt }],
     ["POST", "/api/moods/preview", { body: note.body }],
@@ -65,7 +70,7 @@ test("the journal shell is public but all mood requests require a session and wr
     await request(route, 403, { method, body, cookie, type: "text/plain" });
     await request(route, 409, { method, cookie, body: { ...body, account: "bob" } });
   }
-  assert.deepEqual(await list(cookie), { account: "alice", moods, entries: [entry] });
+  assert.deepEqual(await list(cookie), { account: "alice", moods, profile: null, entries: [entry] });
   await request("/api/auth/logout", 200, { cookie, body: {} });
   await request("/api/moods", 401, { cookie });
 });
@@ -87,13 +92,13 @@ test("Markdown previews format text without loading images or preserving unsafe 
 test("journal entries preserve Markdown in creation order and reject stale edits and deletions", async t => {
   const { request, register, list, add } = await site(t);
   const cookie = await register("alice");
-  assert.deepEqual(await list(cookie), { account: "alice", moods, entries: [] });
+  assert.deepEqual(await list(cookie), { account: "alice", moods, profile: null, entries: [] });
   const first = await add(cookie, note);
   const { id, createdAt, updatedAt } = first;
   assert.match(id, /\S/);
   assert.ok(Number.isFinite(Date.parse(createdAt)));
   assert.ok(Number.isFinite(Date.parse(updatedAt)));
-  assert.deepEqual(first, { id, createdAt, updatedAt, ...note });
+  assert.deepEqual(first, { id, createdAt, updatedAt, visibility: "private", ...note });
   const second = await add(cookie, { mood: "期待", body: "" });
   assert.equal(second.body, "");
   assert.deepEqual((await list(cookie)).entries, [second, first]);
@@ -122,13 +127,68 @@ test("mood and body validation applies to creates and edits, including the 5000 
   await request(url, 400, { method: "PUT", cookie, body: note });
   await request(url, 400, { method: "DELETE", cookie, body: {} });
   await request("/api/moods/preview", 400, { cookie, body: { body: body + "雪" } });
-  for (const invalid of [{ mood: "未知" }, { mood: 1 }, { body: null }, { body: body + "雪" }]) {
+  for (const invalid of [{ mood: "未知" }, { mood: 1 }, { body: null }, { body: body + "雪" },
+    { visibility: "public" }, { visibility: null }]) {
     await request("/api/moods", 400, { cookie, body: { ...note, ...invalid } });
     await request(url, 400, {
       method: "PUT", cookie, body: { ...note, ...invalid, updatedAt: entry.updatedAt },
     });
   }
+  for (const invalid of [{ mood: "未知" }, { mood: "期待", visibility: "public" }]) {
+    await request("/api/moods/profile", 400, { method: "PUT", cookie, body: invalid });
+  }
+  assert.equal((await list(cookie)).profile, null);
   assert.deepEqual((await list(cookie)).entries, [entry]);
+});
+
+test("only confirmed friends can read shared entries and the profile has separate visibility", async t => {
+  const { request, register, list, add } = await site(t);
+  const alice = await register("alice");
+  const bob = await register("bob");
+  const url = "/api/moods/friends/alice?account=bob";
+  const view = async () => (await request(url, 200, { cookie: bob })).json();
+  async function setProfile(mood, visibility) {
+    const body = { account: "alice", mood, visibility };
+    const response = await request("/api/moods/profile", 200, { method: "PUT", cookie: alice, body });
+    const profile = mood ? { mood, visibility: visibility ?? "private" } : null;
+    assert.deepEqual(await response.json(), { profile });
+    assert.deepEqual((await list(alice)).profile, profile);
+    return profile;
+  }
+
+  await setProfile("期待");
+  const personal = await add(alice, note);
+  const shared = await add(alice, { mood: "开心", body: "周末去**公园**", visibility: "friends" });
+  assert.equal(shared.visibility, "friends");
+  await request(url, 403, { cookie: bob });
+  await request("/api/social/requests", 201, { cookie: bob, body: { username: "alice" } });
+  await request(url, 403, { cookie: bob });
+  await request("/api/social/accept", 200, { cookie: alice, body: { username: "bob" } });
+  await request("/api/moods/friends/alice?account=alice", 409, { cookie: bob });
+  assert.deepEqual(await view(), { account: "alice", profile: null, entries: [shared] });
+  const entryUrl = `/api/moods/${shared.id}`;
+  const version = { updatedAt: shared.updatedAt };
+  await request(`${entryUrl}/download`, 404, { cookie: bob });
+  await request(entryUrl, 404, { method: "PUT", cookie: bob, body: { ...note, ...version } });
+  await request(entryUrl, 404, { method: "DELETE", cookie: bob, body: version });
+  assert.deepEqual((await list(alice)).entries, [shared, personal]);
+
+  const profile = await setProfile("感动", "friends");
+  assert.deepEqual(await view(), { account: "alice", profile, entries: [shared] });
+  await setProfile("感动", "private");
+  assert.equal((await view()).profile, null);
+  await setProfile("开心", "friends");
+  await setProfile("");
+  assert.deepEqual(await view(), { account: "alice", profile: null, entries: [shared] });
+
+  const hidden = await request(entryUrl, 200, {
+    method: "PUT", cookie: alice, body: { ...note, ...version, visibility: "private" },
+  });
+  assert.equal((await hidden.json()).entry.visibility, "private");
+  assert.deepEqual((await view()).entries, []);
+  await setProfile("期待", "friends");
+  await request("/api/social/relations", 200, { method: "DELETE", cookie: alice, body: { username: "bob" } });
+  await request(url, 403, { cookie: bob });
 });
 
 test("users and the administrator have separate journals that never appear in articles or Atom", async t => {
@@ -157,4 +217,65 @@ test("users and the administrator have separate journals that never appear in ar
   assert.deepEqual(await (await request("/api/admin/articles", 200, { cookie: admin })).json(), { articles: [] });
   await request(`/api/articles/${entry.id}`, 404);
   assert.doesNotMatch(await (await request("/feed.xml")).text(), /<entry\b|只写给自己|晚安/);
+});
+
+test("article mood and visibility survive legacy edits, and restricted articles stay out of Atom", async t => {
+  const password = "test-admin-password";
+  const { request, register, dir } = await site(t, { BLOG_ADMIN_PASSWORD: password });
+  const admin = cookieOf(await request("/api/admin/login", 200, { body: { password } }));
+  const alice = await register("alice");
+  const data = Buffer.from("%PDF-1.4\n%%EOF\n");
+  const { key } = await createAttachmentStore({ BLOG_DATA_DIR: dir }).save({
+    name: "diary.pdf", extension: "pdf", type: "application/pdf", size: data.length,
+  }, data);
+  const article = { title: "山间日出", summary: "观景台", body: "**云海**\n\n[日记](/media/" + key + ")", status: "published" };
+  const created = await request("/api/admin/articles", 201, {
+    cookie: admin, body: { ...article, mood: "开心", visibility: "friends" },
+  });
+  const { id } = (await created.json()).article;
+  async function update(fields) {
+    const response = await request(`/api/admin/articles/${id}`, 200, {
+      method: "PUT", cookie: admin, body: { ...article, ...fields },
+    });
+    return (await response.json()).article;
+  }
+  async function checkAccess(cookie, visibility) {
+    const attachment = await request("/media/" + key, visibility ? 200 : 404, { cookie });
+    assert.match(attachment.headers.get("cache-control"), /no-store/);
+    if (visibility) assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), data);
+    const list = await request("/api/articles", 200, { cookie });
+    const detail = await request(`/api/articles/${id}`, visibility ? 200 : 404, { cookie });
+    const { articles } = await list.json();
+    if (visibility) {
+      assert.equal(articles.length, 1);
+      const { article: full } = await detail.json();
+      for (const row of [articles[0], full]) {
+        assert.equal(row.id, id);
+        assert.equal(row.mood, "开心");
+        assert.equal(row.visibility, visibility);
+      }
+      assert.match(full.html, /<strong>云海<\/strong>/);
+      for (const response of [list, detail]) assert.match(response.headers.get("cache-control"), /no-store/);
+    } else assert.deepEqual(articles, []);
+    const feed = await request("/feed.xml", 200, { cookie });
+    assert.doesNotMatch(await feed.text(), /<entry\b|山间日出|观景台/);
+  }
+  await checkAccess();
+  await checkAccess(alice);
+  await request("/api/social/requests", 201, { cookie: alice, body: { username: "admin" } });
+  await checkAccess(alice);
+  await request("/api/social/accept", 200, { cookie: admin, body: { username: "alice" } });
+  await checkAccess(alice, "friends");
+  const legacy = await update({ summary: "观景台上的清晨" });
+  assert.equal(legacy.mood, "开心");
+  assert.equal(legacy.visibility, "friends");
+  await checkAccess(alice, "friends");
+  await checkAccess();
+  await update({ visibility: "private" });
+  await checkAccess(alice);
+  await checkAccess(admin, "private");
+  await update({ visibility: "friends" });
+  await checkAccess(alice, "friends");
+  await request("/api/social/relations", 200, { method: "DELETE", cookie: admin, body: { username: "alice" } });
+  await checkAccess(alice);
 });

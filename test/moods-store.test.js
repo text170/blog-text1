@@ -29,14 +29,14 @@ test("private moods persist in local Markdown without modifying the body or requ
   const { id, createdAt } = entry;
   assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(new Date(createdAt).toISOString(), createdAt);
-  assert.deepEqual(entry, { id, ...note, createdAt, updatedAt: createdAt });
+  assert.deepEqual(entry, { id, ...note, visibility: "private", createdAt, updatedAt: createdAt });
   const folder = path.join(root, "admin");
   assert.deepEqual(await fs.readdir(folder), [id + ".md"]);
   const file = path.join(folder, id + ".md");
   const markdown = await fs.readFile(file, "utf8");
   assert.equal(serializeMood(entry), markdown);
   assert.equal(markdown,
-    `---\nmood: 平静\ncreatedAt: ${createdAt}\nupdatedAt: ${createdAt}\n---\n${note.body}`);
+    `---\nmood: 平静\nvisibility: private\ncreatedAt: ${createdAt}\nupdatedAt: ${createdAt}\n---\n${note.body}`);
   if (process.platform !== "win32") {
     assert.equal((await fs.stat(folder)).mode & 0o077, 0);
     assert.equal((await fs.stat(file)).mode & 0o077, 0);
@@ -52,6 +52,55 @@ test("private moods persist in local Markdown without modifying the body or requ
   assert.equal(await store.get("admin", id), null);
   assert.deepEqual(await fs.readdir(folder), [empty.id + ".md"]);
   await assert.rejects(store.remove("admin", id, edited.updatedAt), { status: 404 });
+});
+
+test("legacy notes stay private until shared and edits preserve visibility when omitted", async t => {
+  const { root, store, env } = await fixture(t);
+  const folder = path.join(root, "admin");
+  await fs.mkdir(folder, { recursive: true });
+  const id = randomUUID();
+  const stamp = "2025-06-05T13:15:00.000Z";
+  const file = path.join(folder, id + ".md");
+  const old = `---\r\nmood: 平静\r\ncreatedAt: ${stamp}\r\nupdatedAt: ${stamp}\r\n---\r\n${note.body}`;
+  await fs.writeFile(file, old);
+  const original = { id, ...note, visibility: "private", createdAt: stamp, updatedAt: stamp };
+  assert.deepEqual(await store.list("admin"), [original]);
+  assert.equal(await fs.readFile(file, "utf8"), old);
+  const shared = await store.save("admin", { ...note, visibility: "friends" }, id, stamp);
+  assert.match(await fs.readFile(file, "utf8"), /^visibility: friends$/m);
+  const edited = await store.save("admin", { ...note, mood: "开心" }, id, shared.updatedAt);
+  assert.equal(edited.visibility, "friends");
+  assert.deepEqual(await createMoodStore(env).get("admin", id), edited);
+  const hidden = await store.save("admin", { ...note, visibility: "private" }, id, edited.updatedAt);
+  assert.equal(hidden.visibility, "private");
+  assert.deepEqual(await store.list("admin"), [hidden]);
+});
+
+test("profile mood lives in its own Markdown file and can be changed or cleared independently", async t => {
+  const { root, store, env } = await fixture(t);
+  const owner = randomUUID();
+  const file = path.join(root, owner, "profile.md");
+  assert.equal(await store.getProfile(owner), null);
+  assert.equal(await store.setProfile(owner, { mood: "" }), null);
+  await assert.rejects(fs.stat(root), { code: "ENOENT" });
+  const profile = await store.setProfile(owner, { mood: "期待" });
+  assert.deepEqual(profile, { mood: "期待", visibility: "private" });
+  assert.equal(await fs.readFile(file, "utf8"), "---\nmood: 期待\nvisibility: private\n---\n");
+  assert.deepEqual(await createMoodStore(env).getProfile(owner), profile);
+  assert.equal(await store.getProfile("admin"), null);
+  assert.deepEqual(await store.list(owner), []);
+  const entry = await store.save(owner, note);
+  const shared = { mood: "感动", visibility: "friends" };
+  assert.deepEqual(await store.setProfile(owner, shared), shared);
+  assert.deepEqual(await createMoodStore(env).getProfile(owner), shared);
+  for (const input of [{}, { mood: "其他" }, { ...shared, visibility: null }, { ...shared, visibility: "public" }]) {
+    await assert.rejects(store.setProfile(owner, input), { status: 400 });
+  }
+  assert.deepEqual(await store.getProfile(owner), shared);
+  assert.equal(await store.setProfile(owner, { mood: "" }), null);
+  assert.equal(await store.getProfile(owner), null);
+  await assert.rejects(fs.stat(file), { code: "ENOENT" });
+  assert.deepEqual(await store.list(owner), [entry]);
 });
 
 test("only the owner's directory and matching UUID entry are accessible", async t => {
@@ -78,6 +127,7 @@ test("invalid owners, filenames, mood values, ill-formed and oversized text are 
     await assert.rejects(store.remove("admin", value, new Date().toISOString()), { status: 400 });
   }
   for (const input of [null, {}, { mood: "开心" }, { mood: "平静\n---", body: "" }, { ...note, mood: "happy" },
+    { ...note, visibility: "public" }, { ...note, visibility: null }, { ...note, visibility: ["friends"] },
     { ...note, body: false }, { ...note, body: "\ud800" }, { ...note, body: "😊".repeat(2500) + "x" }]) {
     await assert.rejects(store.save("admin", input), { status: 400 });
   }
@@ -117,10 +167,31 @@ test("linked directories are rejected without creating or exposing any entries",
     await assert.rejects(store.list("admin"));
     await assert.rejects(store.get("admin", randomUUID()));
     await assert.rejects(store.save("admin", note));
+    await assert.rejects(store.getProfile("admin"));
+    await assert.rejects(store.setProfile("admin", { mood: "平静" }));
     assert.deepEqual(await fs.readdir(outside), []);
     await fs.unlink(target);
     await fs.mkdir(target);
   }
+});
+
+test("malformed and linked profiles cannot expose another account's mood", async t => {
+  const { root, store } = await fixture(t);
+  const profile = { mood: "期待", visibility: "friends" };
+  const file = path.join(root, "admin", "profile.md");
+  await store.setProfile("admin", profile);
+  const text = await fs.readFile(file, "utf8");
+  await fs.writeFile(file, text.replace("friends", "public"));
+  assert.equal(await store.getProfile("admin"), null);
+  await fs.unlink(file);
+  const owner = randomUUID();
+  await store.setProfile(owner, profile);
+  await fs.link(path.join(root, owner, "profile.md"), file);
+  assert.equal(await store.getProfile("admin"), null);
+  await assert.rejects(store.setProfile("admin", { mood: "" }), { status: 409 });
+  await assert.rejects(store.setProfile("admin", { mood: "开心" }), { status: 409 });
+  await fs.unlink(file);
+  assert.deepEqual(await store.getProfile(owner), profile);
 });
 
 test("linked files and malformed entries cannot be read, overwritten or removed", async t => {
@@ -140,7 +211,8 @@ test("linked files and malformed entries cannot be read, overwritten or removed"
   await fs.link(outside, file);
   await inaccessible();
   await fs.unlink(file);
-  for (const bad of ["---\n", text.replace("平静", "未知"), text.replace(updatedAt, "2026-02-30T00:00:00.000Z"),
+  for (const bad of ["---\n", text.replace("平静", "未知"), text.replace("private", "public"),
+    text.replace(updatedAt, "2026-02-30T00:00:00.000Z"),
     text + "a".repeat(5000), Buffer.concat([Buffer.from(text), Buffer.from([0xff])])]) {
     await fs.writeFile(file, bad);
     await inaccessible();

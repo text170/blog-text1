@@ -170,7 +170,7 @@ async function createAuth(env, secure) {
   });
 
   return {
-    router, requireUser, adminOnly, adminLogin: login(true), adminLogout: logout(true),
+    router, current, requireUser, adminOnly, adminLogin: login(true), adminLogout: logout(true),
     adminSession: (req, res) => res.json(describe(current(req), true)),
   };
 }

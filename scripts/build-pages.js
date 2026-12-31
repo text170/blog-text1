@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const demoArticles = require("../src/demo-articles");
 const { renderMarkdown, publicArticle } = require("../src/server");
+const { moods } = require("../src/moods");
 const { attachmentKey } = require("../src/attachments");
 const { buildFeed } = require("../src/feed");
 
@@ -35,6 +36,8 @@ function validateArticle(source, expectedId) {
   }
   const { id, title, summary, body, status, publishedAt, updatedAt } = source;
   if (!isArticleId(id) || id !== expectedId
+    || (source.visibility !== undefined && source.visibility !== "public")
+    || (source.mood !== undefined && source.mood !== "" && !moods.includes(source.mood))
     || typeof title !== "string" || !title.trim() || title.length > 120
     || typeof summary !== "string" || summary.length > 300
     || typeof body !== "string" || body.length > 50_000
@@ -44,7 +47,7 @@ function validateArticle(source, expectedId) {
     || (status === "draft" && publishedAt !== null && !isCanonicalDate(publishedAt))) {
     throw new Error(`Invalid Pages article: ${expectedId}`);
   }
-  return { id, title, summary, body, status, publishedAt, updatedAt };
+  return { id, title, summary, body, status, publishedAt, updatedAt, ...(source.mood ? { mood: source.mood } : {}) };
 }
 
 function renderArticle(article) {
@@ -112,7 +115,7 @@ function staticPage(template, data, base) {
       </article>`
     : staticArchive(data.articles);
   return template
-    .replace(/^[^\S\r\n]*<a class="nav-(?:admin|storage)"[^\r\n]+\r?\n/gm, "")
+    .replace(/^[^\S\r\n]*<a class="nav-(?:admin|storage|moods)"[^\r\n]+\r?\n/gm, "")
     .replaceAll(/(href|src)="\/(?!\/)/g, (_, attr) => `${attr}="${base}`)
     .replace(/<title>.*?<\/title>/, () => `<title>${escapeHtml(title)}</title>`)
     .replace(/<noscript>.*?<[/]noscript>/, () => fallback)

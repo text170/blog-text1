@@ -38,7 +38,9 @@ async function stagePages(id, { env = process.env, contentDir = snapshotDirector
   }
   const store = await createStorage({ ...env, BLOG_DEMO_CONTENT: "false" });
   const source = await store.get(id);
-  if (!source || source.status !== "published") throw new Error(`Not a published local article: ${id}`);
+  if (!source || source.status !== "published" || (source.visibility !== undefined && source.visibility !== "public")) {
+    throw new Error(`Not a published local article: ${id}`);
+  }
   const article = validateArticle(source, id);
   const { keys } = renderArticle(article);
   const media = new Map();

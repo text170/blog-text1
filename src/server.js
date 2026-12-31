@@ -10,6 +10,8 @@ const { createStorage } = require("./storage");
 const { createArticleIndex, publicArticle } = require("./article-index");
 const { buildFeed } = require("./feed");
 const { createMoodRouter } = require("./moods-router");
+const { moods } = require("./moods");
+const { createSocial } = require("./social");
 const { createObjectRouter } = require("./objects/router");
 const { validImageSource } = require("./image-source");
 const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
@@ -72,15 +74,16 @@ function mediaReferences(body) {
   return keys;
 }
 
-function articleInput(input) {
+function articleInput(input, previous) {
   if (!input || Array.isArray(input) || typeof input !== "object") return null;
-  const { title, summary, body, status } = input;
+  const { title, summary, body, status, mood = previous?.mood ?? "", visibility = previous?.visibility ?? "public" } = input;
   if (typeof title !== "string" || !title.trim() || title.trim().length > 120
+    || (mood !== "" && !moods.includes(mood)) || !["public", "friends", "private"].includes(visibility)
     || typeof summary !== "string" || summary.trim().length > 300
     || typeof body !== "string" || body.length > maxBody
     || !["draft", "published"].includes(status)
     || (status === "published" && !body.trim())) return null;
-  return { title: title.trim(), summary: summary.trim(), body, status };
+  return { title: title.trim(), summary: summary.trim(), body, status, mood, visibility };
 }
 
 async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false } = {}) {
@@ -100,6 +103,15 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   const articleIndex = createArticleIndex(store, mediaReferences);
   const attachments = createAttachmentStore(env);
   const auth = await createAuth(env, production || secureCookies);
+  const social = createSocial(env);
+  async function audience(req) {
+    const user = auth.current(req);
+    if (user?.role === "admin") return "private";
+    if (user && await social.friend(user, "admin")) return "friends";
+    return "public";
+  }
+  const canRead = (visibility = "public", group) => visibility === "public" || group === "private"
+    || (visibility === "friends" && group === "friends");
   const { adminOnly } = auth;
   let mediaWrite = Promise.resolve();
   let archiving = false;
@@ -139,22 +151,29 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     const { key } = req.params;
     if (!attachmentKey.test(key)) return fail(res, 404, "未找到该附件。");
     const index = await articleIndex.read();
-    if (!index.media.get(key)) return fail(res, 404, "未找到该附件。");
+    const allowed = async index => index.media.get(key) || (index.restrictedMedia.has(key)
+      && canRead(index.restrictedMedia.get(key), await audience(req)));
+    if (!await allowed(index)) return fail(res, 404, "未找到该附件。");
     const file = await attachments.read(key);
     // A withdrawal can finish while the file is being read.
-    if (!articleIndex.isCurrent(index) && !(await articleIndex.read()).media.get(key)) {
+    if ((!articleIndex.isCurrent(index) || !index.media.get(key)) && !await allowed(await articleIndex.read())) {
       return fail(res, 404, "未找到该附件。");
     }
     return sendAttachment(file, res);
   });
 
-  app.use("/api/articles", (_req, res, next) => {
-    res.set("Cache-Control", "no-cache");
+  app.use("/api/articles", (req, res, next) => {
+    res.vary("Cookie").set("Cache-Control", req.headers.cookie ? "private, no-store" : "no-cache");
     next();
   });
 
-  app.get("/api/articles", async (_req, res) => {
-    res.json({ articles: (await articleIndex.read()).published });
+  app.get("/api/articles", async (req, res) => {
+    const { published, restricted } = await articleIndex.read();
+    const group = restricted.length ? await audience(req) : "public";
+    const articles = group === "public" ? published
+      : published.concat(restricted.filter(row => canRead(row.visibility, group)))
+        .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+    res.json({ articles });
   });
 
   app.get("/feed.xml", async (req, res) => {
@@ -165,13 +184,16 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
 
   app.get("/api/articles/:id", async (req, res) => {
     const article = uuidPattern.test(req.params.id) ? await store.get(req.params.id) : null;
-    if (!article || article.status !== "published") return fail(res, 404, "未找到该文章。");
+    if (!article || article.status !== "published" || !canRead(article.visibility, await audience(req))) {
+      return fail(res, 404, "未找到该文章。");
+    }
     res.json({ article: { ...publicArticle(article), html: renderMarkdown(article.body) } });
   });
 
   const objects = createObjectRouter(env);
   app.use("/api/auth", auth.router);
-  app.use("/api/moods", privateResponse, auth.requireUser, createMoodRouter(env));
+  app.use("/api/social", privateResponse, auth.requireUser, social.router);
+  app.use("/api/moods", privateResponse, auth.requireUser, createMoodRouter(env, social));
   app.use("/api/objects", privateResponse, auth.requireUser, objects);
   const admin = express.Router();
   app.use("/api/admin", privateResponse, admin);
@@ -202,6 +224,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   admin.post("/login", auth.adminLogin);
   admin.post("/logout", auth.adminLogout);
   admin.use(adminOnly);
+  admin.get("/moods", (_req, res) => res.json({ moods }));
 
   admin.get("/attachments", async (_req, res) => res.json({ attachments: await attachments.list() }));
   admin.post("/attachments/archive", async (req, res) => {
@@ -265,7 +288,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   });
 
   async function saveArticle(req, res, previous) {
-    const input = articleInput(req.body);
+    const input = articleInput(req.body, previous);
     if (!input) {
       return fail(res, 400, "请检查标题（1–120 字）、摘要（最多 300 字）和正文（最多 50,000 字）；发布时正文不能为空。");
     }

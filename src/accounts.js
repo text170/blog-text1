@@ -169,6 +169,16 @@ function createAccounts(env = process.env) {
     return identity(row);
   }
 
+  async function find(raw) {
+    const username = normalizeUsername(raw);
+    if (!username) return null;
+    if (username === "admin") {
+      return env.BLOG_ADMIN_PASSWORD_HASH || env.BLOG_ADMIN_PASSWORD ? { username, role: "admin" } : null;
+    }
+    const row = await read(username);
+    return row ? identity(row) : null;
+  }
+
   async function changePassword(user, currentPassword, newPassword, stillSignedIn) {
     const { username } = user;
     if (changing.has(username)) throw accountError(409, "正在修改密码，请稍后再试。");
@@ -187,7 +197,7 @@ function createAccounts(env = process.env) {
     }
   }
 
-  return { register, authenticate, changePassword };
+  return { register, authenticate, changePassword, find };
 }
 
 module.exports = { createAccounts, normalizeUsername, adminHash, adminVerifier };

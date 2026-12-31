@@ -20,6 +20,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
   assert.ok(!home.includes('class="nav-storage"'));
+  assert.ok(!home.includes('class="nav-moods"'));
   const expected = articles.filter((article) => article.status === "published")
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   assert.deepEqual((await fs.readdir(path.join(out, "articles"))).sort(), expected.map(({ id }) => id).sort());
@@ -38,7 +39,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(page.includes('src="../../app.js"'));
     assert.ok(page.includes('src="../../reading-list.js"'));
     assert.ok(page.includes(`datetime="${publishedAt}"`));
-    assert.doesNotMatch(page, /class="nav-(admin|storage)"/);
+    assert.doesNotMatch(page, /class="nav-(admin|storage|moods)"/);
     assert.ok(page.includes('href="../../feed.xml"'));
     assert.ok(feed.includes(`href="https://text170.github.io/blog-text1/articles/${id}/"`));
     assert.ok(page.includes(title));
@@ -154,6 +155,10 @@ test("stage rejects drafts, missing attachments, and remote storage before writi
   await assert.rejects(stagePages(draft.id, { env, contentDir }), /Not a published local article/);
   await assert.rejects(stagePages(article.id, { env, contentDir }), /Missing or invalid local attachment/);
   await assert.rejects(stagePages(article.id, { env: { BLOG_STORAGE: "cos" }, contentDir }), /requires BLOG_STORAGE=local/);
+  for (const visibility of ["friends", "private"]) {
+    await store.save({ ...article, visibility, body: "not for public export" });
+    await assert.rejects(stagePages(article.id, { env, contentDir }), /Not a published local article/);
+  }
   await assert.rejects(fs.stat(contentDir), { code: "ENOENT" });
 });
 

@@ -4,26 +4,36 @@ const ttl = 30_000;
 const maxArticles = 4096;
 const maxMedia = 16_384;
 
-function publicArticle({ id, title, summary, publishedAt, updatedAt }) {
-  return { id, title, summary, publishedAt, updatedAt };
+function publicArticle({ id, title, summary, publishedAt, updatedAt, mood, visibility = "public" }) {
+  const row = { id, title, summary, publishedAt, updatedAt };
+  if (mood) row.mood = mood;
+  if (visibility !== "public") row.visibility = visibility;
+  return row;
 }
 
 function buildIndex(articles, references) {
   const published = [];
+  const restricted = [];
+  const restrictedMedia = new Map();
   const admin = [];
   // A key is present for any reference, but only public references grant access.
   const media = new Map();
   for (const { body, ...article } of articles) {
-    const visible = article.status === "published";
+    const live = article.status === "published";
+    const visible = live && (article.visibility === undefined || article.visibility === "public");
     if (visible) published.push(publicArticle(article));
+    else if (live) restricted.push(publicArticle(article));
     admin.push(article);
     for (const key of references(body)) {
       if (visible || !media.has(key)) media.set(key, visible);
+      if (live && !visible && restrictedMedia.get(key) !== "friends") {
+        restrictedMedia.set(key, article.visibility === "friends" ? "friends" : "private");
+      }
     }
   }
   published.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   admin.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return { published, admin, media };
+  return { published, restricted, restrictedMedia, admin, media };
 }
 
 function createArticleIndex(store, references, now = Date.now) {
