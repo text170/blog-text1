@@ -13,6 +13,8 @@ test("GitHub Pages export includes public deep links only and uses relative path
   t.after(() => fs.rm(out, { recursive: true, force: true }));
   await exportPages(out, { contentDir: path.join(out, "missing-content") });
   const home = await fs.readFile(path.join(out, "index.html"), "utf8");
+  const feed = await fs.readFile(path.join(out, "feed.xml"), "utf8");
+  assert.ok(home.includes('href="./feed.xml"'));
   assert.ok(home.includes('href="./styles.css"'));
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
@@ -22,12 +24,15 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(home.includes(`href="articles/${id}/"`));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
     assert.ok(page.includes('src="../../app.js"'));
+    assert.ok(page.includes('href="../../feed.xml"'));
+    assert.ok(feed.includes(`href="https://text170.github.io/blog-text1/articles/${id}/"`));
     assert.ok(page.includes(title));
   }
   for (const draft of articles.filter((article) => article.status === "draft")) {
     assert.ok(!home.includes(draft.title));
+    assert.ok(!feed.includes(draft.id));
   }
-  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "articles", "fonts", "index.html", "styles.css"]);
+  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "articles", "feed.xml", "fonts", "index.html", "styles.css"]);
 });
 
 test("GitHub Pages ships the complete webfont and attribution beside the stylesheet", async (t) => {

@@ -6,6 +6,7 @@ const sanitize = require("sanitize-html");
 const { zipSync } = require("fflate");
 const { createStorage } = require("./storage");
 const { createArticleIndex, publicArticle } = require("./article-index");
+const { buildFeed } = require("./feed");
 const { validImageSource } = require("./image-source");
 const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
 
@@ -169,6 +170,12 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
 
   app.get("/api/articles", async (_req, res) => {
     res.json({ articles: (await articleIndex.read()).published });
+  });
+
+  app.get("/feed.xml", async (req, res) => {
+    const base = env.BLOG_DOMAIN ? `https://${env.BLOG_DOMAIN}/` : `http://127.0.0.1:${req.socket.localPort}/`;
+    const entries = (await articleIndex.read()).published;
+    res.set("Cache-Control", "no-cache").type("application/atom+xml").send(buildFeed(entries, base));
   });
 
   app.get("/api/articles/:id", async (req, res) => {

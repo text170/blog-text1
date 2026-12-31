@@ -45,6 +45,9 @@ test("public routes render and expose only public article fields", async () => {
   }
   const { articles } = await (await get("/api/articles")).json();
   assert.ok(articles.length >= 3);
+  const feed = await get("/feed.xml");
+  assert.match(feed.headers.get("content-type"), /application\/atom\+xml/);
+  assert.ok((await feed.text()).includes(`href="${base}/articles/${articles[0].id}"`));
   assert.equal(articles[0].body, undefined);
   const { article } = await (await get(`/api/articles/${articles[0].id}`)).json();
   assert.ok(article.html.length > 0);
@@ -73,6 +76,7 @@ test("administrator can save, preview, publish and withdraw a persisted article"
   const adminUrl = `/api/admin/articles/${article.id}`;
   const publicUrl = `/api/articles/${article.id}`;
   assert.equal((await get(publicUrl)).status, 404);
+  assert.ok(!(await (await get("/feed.xml")).text()).includes(article.id));
   assert.equal((await (await get(adminUrl, cookie)).json()).article.body, body);
   assert.equal((await send(adminUrl, "PUT", { ...draft, body: " ", status: "published" }, { cookie })).status, 400);
   const preview = await send("/api/admin/preview", "POST", { body }, { cookie });
