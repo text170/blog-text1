@@ -8,6 +8,20 @@ let currentPage;
 let hasChanges = () => false;
 let activeLocation = new URL(location.href);
 
+const fontPicker = document.querySelector("#reading-font");
+const fontKey = "paper-pixels:reading-font";
+function applyReadingFont(value) {
+  const mode = ["press", "song", "kai"].includes(value) ? value : "press";
+  document.documentElement.dataset.readingFont = mode;
+  fontPicker.value = mode;
+}
+try { applyReadingFont(localStorage.getItem(fontKey)); } catch { applyReadingFont("press"); }
+fontPicker.closest("label").hidden = false;
+fontPicker.addEventListener("change", () => {
+  applyReadingFont(fontPicker.value);
+  try { localStorage.setItem(fontKey, fontPicker.value); } catch { /* works for this page only */ }
+});
+
 function element(tag, className = '', text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -87,30 +101,30 @@ const homeMarkup = [
   '    <p class="eyebrow"><span class="accent-mark" aria-hidden="true">✳</span> &nbsp; THE PERSONAL JOURNAL</p>',
   '    <h1 id="home-title">在纸页与<br>像素之间<span>。</span></h1>',
   '    <p class="hero-intro">关于设计、技术与日常的随笔。<br>在快速滚动的世界里，留一点时间慢慢读。</p>',
-  '    <a class="hero-link" href="#articles">浏览文章 <span aria-hidden="true">↓</span></a>',
+  '    <a class="hero-link" href="#articles">翻开手记 <span aria-hidden="true">↓</span></a>',
   '  </div>',
   '  <svg class="hero-art" viewBox="0 0 500 352" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">',
-  '    <defs><pattern id="paper-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#8e78a8" stroke-opacity=".25"/></pattern></defs>',
+  '    <defs><pattern id="paper-grid" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M1 1h1m2 3h1" stroke="#584046" stroke-opacity=".16" stroke-linecap="round"/></pattern></defs>',
   '    <rect width="500" height="352" fill="url(#paper-grid)"/>',
-  '    <rect x="16" y="16" width="468" height="320" rx="4" fill="none" stroke="#302241" stroke-opacity=".36"/>',
-  '    <text x="33" y="44" font-size="11" font-weight="700" letter-spacing="1.5" fill="#302241">FIELD NOTES</text>',
-  '    <text x="467" y="318" text-anchor="end" font-size="10" letter-spacing="1.3" fill="#302241">PAPER × PIXELS</text>',
-  '    <circle cx="251" cy="170" r="105" fill="none" stroke="#5b4868" stroke-opacity=".6" stroke-dasharray="2 7"/>',
+  '    <path d="M19 34 17 17l44 1 421-2-1 318-353-1-111 2 1-22M24 52v245m453-245v245" fill="none" stroke="#554335" stroke-opacity=".43" stroke-dasharray="18 3 2 4"/>',
+  '    <text x="33" y="44" font-size="11" font-weight="700" letter-spacing="1.5" fill="#40322b">FIELD NOTES</text>',
+  '    <text x="467" y="318" text-anchor="end" font-size="10" letter-spacing="1.3" fill="#40322b">PAPER × PIXELS · No. 01</text>',
+  '    <circle cx="251" cy="170" r="105" fill="none" stroke="#705b55" stroke-opacity=".6" stroke-dasharray="2 7"/>',
   '    <g transform="translate(177 66) rotate(17 78 106)">',
-  '      <rect x="5" y="4" width="156" height="211" rx="5" fill="#302241"/>',
-  '      <rect width="156" height="211" rx="5" fill="#a68cc6" stroke="#302241" stroke-width="1.5"/>',
-  '      <path d="M15 0V211" stroke="#302241" stroke-opacity=".7"/>',
+  '      <path d="M5 4h156l-1 210L7 216Z" fill="#40322b"/>',
+  '      <path d="M0 1 154 0l2 209L1 211Z" fill="#9d8897" stroke="#40322b" stroke-width="1.5"/>',
+  '      <path d="M15 3V208" stroke="#40322b" stroke-opacity=".7" stroke-dasharray="3 4"/>',
   '    </g>',
   '    <g transform="translate(153 56) rotate(-11 80 109)">',
-  '      <rect x="5" y="5" width="160" height="218" rx="5" fill="#302241"/>',
-  '      <rect width="160" height="218" rx="5" fill="#fff7e7" stroke="#302241" stroke-width="1.5"/>',
-  '      <path d="M19 0V218M33 133H133M33 152H133M33 171H105" stroke="#302241" stroke-opacity=".42"/>',
-  '      <circle cx="90" cy="77" r="43" fill="#f1a684"/>',
-  '      <path d="M90 40v74M53 77h74M64 51l52 52M64 103l52-52" stroke="#302241" stroke-width="1.6"/>',
-  '      <text x="34" y="202" font-size="10" letter-spacing="2" fill="#302241">VOL. 01</text>',
+  '      <path d="M5 5h157l5 209-13 9H5Z" fill="#40322b"/>',
+  '      <path d="m0 2 56-2 104 1-1 194-11 8-5 11-60 2-23-2-11 3-20-3-28 4Z" fill="#f9edce" stroke="#40322b" stroke-width="1.5"/>',
+  '      <path d="m159 195-16 6v13m-124-212 1 212m13-81 100-1m-100 20 98 1m-98 18 72-1" fill="none" stroke="#40322b" stroke-opacity=".44"/>',
+  '      <circle cx="90" cy="77" r="43" fill="#bc6749" fill-opacity=".68"/>',
+  '      <path d="M90 40v74M53 77h74M64 51l52 52M64 103l52-52" stroke="#482d32" stroke-width="1.6"/>',
+  '      <text x="34" y="202" font-size="10" letter-spacing="2" fill="#40322b">VOL. 01</text>',
   '    </g>',
-  '    <path d="M365 90l6 16 16 6-16 6-6 16-6-16-16-6 16-6z" fill="#a33722"/>',
-  '    <path d="M112 237h19m-9.5-9.5v19M388 236h11m-5.5-5.5v11" stroke="#302241" stroke-width="1.4"/>',
+  '    <g transform="translate(355 82) rotate(9)"><path d="M0 1h74v35H1Z M4 5h66v27H5Z" fill="none" stroke="#963c30" stroke-dasharray="15 2 1 2"/><text x="37" y="23" text-anchor="middle" font-size="12" letter-spacing="2" fill="#963c30">存 档</text></g>',
+  '    <path d="M111 235h21m-11-10 1 21m265-12h12m-6-6v13M48 274l13-2m4 2 18-3m337-217 25-4" stroke="#40322b" stroke-opacity=".55" stroke-width="1.4"/>',
   '  </svg>',
   '</section>',
   '<section id="articles" class="archive" aria-labelledby="archive-title" tabindex="-1">',

@@ -33,7 +33,12 @@ test("public routes render and expose only public article fields", async () => {
   const page = await get("/");
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors/);
-  assert.match(await page.text(), /<html/i);
+  const html = await page.text();
+  assert.match(html, /<html/i);
+  assert.match(html, /id="reading-font"/);
+  for (const font of ["press", "song", "kai"]) {
+    assert.ok(html.includes(`<option value="${font}">`), `missing font mode: ${font}`);
+  }
   for (const route of ["/admin", "/articles/unknown", "/app.js", "/styles.css"]) {
     assert.equal((await get(route)).status, 200, route);
   }
