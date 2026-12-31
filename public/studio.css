@@ -195,6 +195,9 @@
 .attachment-library summary svg:last-child { margin-left: auto; }
 .attachment-library summary:hover { color: var(--orange); }
 .attachment-content { grid-template-columns: minmax(0, 1fr); }
+.attachment-content .attachment-option { align-items: center; flex-wrap: wrap; gap: .5rem .8rem; cursor: default; }
+.attachment-option select { min-height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; color: var(--ink); background: var(--white); cursor: pointer; }
+.attachment-option .attachment-hint { flex: 1 1 15rem; }
 .attachment-content input { accent-color: var(--orange); }
 .attachment-files::file-selector-button, .writing-dialog input::file-selector-button {
   cursor: pointer;

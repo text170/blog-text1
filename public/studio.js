@@ -1,4 +1,5 @@
 import { mountAccount } from './account.js';
+import { optimizeImage, transferBody } from './attachment-compression.mjs';
 
 export function mountStudio(signal, ui) {
   const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged, readingStats } = ui;
@@ -190,42 +191,6 @@ export function mountStudio(signal, ui) {
     return bytes < attachmentMiB ? `${attachmentSize.format(bytes / 1024)} KiB` : `${attachmentSize.format(bytes / attachmentMiB)} MiB`;
   }
 
-  async function compressAttachment(file) {
-    if (!/\.(?:jpe?g|png)$/i.test(file.name) || typeof createImageBitmap !== 'function') return file;
-    let bitmap;
-    try {
-      const isPng = /\.png$/i.test(file.name);
-      const prefix = new DataView(await file.slice(0, isPng ? 256 * 1024 : 3).arrayBuffer());
-      if (isPng) {
-        if (prefix.byteLength < 8 || prefix.getUint32(0) !== 0x89504e47 || prefix.getUint32(4) !== 0x0d0a1a0a) return file;
-        // Animated PNG declares acTL before IDAT. If the prefix is inconclusive, keep the original.
-        let stillImage = false;
-        for (let offset = 8; offset + 8 <= prefix.byteLength;) {
-          const chunk = prefix.getUint32(offset + 4);
-          if (chunk === 0x6163544c) return file; // acTL
-          if (chunk === 0x49444154) { stillImage = true; break; } // IDAT
-          offset += prefix.getUint32(offset) + 12;
-        }
-        if (!stillImage) return file;
-      } else if (prefix.byteLength < 3 || prefix.getUint16(0) !== 0xffd8 || prefix.getUint8(2) !== 0xff) return file;
-      bitmap = await createImageBitmap(file);
-      const ratio = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-      canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-      const context = canvas.getContext('2d');
-      if (!context) return file;
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.82));
-      return blob?.type === 'image/webp' && blob.size < file.size
-        ? new File([blob], file.name.replace(/\.[^.]+$/, '.webp'), { type: blob.type }) : file;
-    } catch {
-      return file;
-    } finally {
-      bitmap?.close();
-    }
-  }
-
   function attachmentMarkdown(asset) {
     const label = asset.name.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').replace(/[\\\[\]()!\x60*_~<>&|]/g, '\\$&');
     return `${asset.type.startsWith('image/') ? '!' : ''}[${label}](/media/${encodeURIComponent(asset.key)})`;
@@ -248,11 +213,23 @@ export function mountStudio(signal, ui) {
     files.multiple = true;
     files.accept = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.zip';
     files.setAttribute('aria-label', '选择要上传的附件');
-    const optimize = element('input');
-    optimize.type = 'checkbox';
-    optimize.checked = true;
+    const optimize = element('select');
+    optimize.setAttribute('aria-label', '图片压缩方式');
+    for (const [value, label] of [['compact', '智能省流'], ['lossless', '像素无损'], ['original', '保留原图']]) {
+      optimize.add(new Option(label, value));
+    }
     const optimizeLabel = element('label', 'attachment-option');
-    optimizeLabel.append(optimize, '压缩 JPEG / PNG 为 WebP（最长边 1920 像素；保留原动画和更小的原图）');
+    const explanation = element('span', 'attachment-hint');
+    function describeCompression() {
+      explanation.textContent = {
+        compact: '照片优先压至 180 KiB 左右，必要时缩小尺寸。截图优先保留细节，动画保持原样。',
+        lossless: '保持原图尺寸，只采用逐像素一致的较小文件。需要保留拍摄信息时请选择原图。',
+        original: '保留原文件和拍摄信息，不重新编码图片。',
+      }[optimize.value];
+    }
+    describeCompression();
+    optimize.addEventListener('change', describeCompression);
+    optimizeLabel.append(optimize, explanation);
     const selection = new Set();
     let attachments = [];
     let busy = false;
@@ -366,30 +343,35 @@ export function mountStudio(signal, ui) {
     }
     files.addEventListener('change', () => {
       const queue = Array.from(files.files);
-      const shouldOptimize = optimize.checked;
+      const compression = optimize.value;
       files.value = '';
       if (!queue.length) return;
       void run(async () => {
         const failures = [];
-        let uploaded = 0;
+        let uploaded = 0, originalBytes = 0, sentBytes = 0;
         for (const [index, source] of queue.entries()) {
           if (!active()) return;
           announce(`正在处理 ${index + 1} / ${queue.length}：${source.name}`);
           try {
             if (!attachmentExtension.test(source.name)) throw new Error('不支持此文件类型');
-            const file = shouldOptimize ? await compressAttachment(source) : source;
+            const file = await optimizeImage(source, compression);
             if (!active()) return;
             if (!file.size) throw new Error('不能上传空文件');
             if (file.size > 10 * attachmentMiB) throw new Error('文件超过 10 MiB');
+            const body = await transferBody(file);
+            if (!active()) return;
             const response = await fetch(attachmentPath, {
-              method: 'POST', signal, credentials: 'same-origin', body: file,
+              method: 'POST', signal, credentials: 'same-origin', body,
               headers: { ...authorHeaders, Accept: 'application/json', 'Content-Type': 'application/octet-stream',
+                ...(body === file ? {} : { 'Content-Encoding': 'gzip' }),
                 'X-Blog-Request': '1', 'X-Blog-Filename': encodeURIComponent(file.name) },
             });
             const { attachment } = await jsonResponse(response);
             if (!active()) return;
             attachments = [attachment, ...attachments.filter(({ key }) => key !== attachment.key)];
             uploaded++;
+            originalBytes += source.size;
+            sentBytes += body.size;
             render();
             updateControls();
           } catch (error) {
@@ -398,14 +380,16 @@ export function mountStudio(signal, ui) {
             failures.push(`${source.name}：${error instanceof TypeError ? '网络请求失败' : error.message}`);
           }
         }
+        const savings = sentBytes < originalBytes
+          ? `上传数据由 ${formatAttachmentSize(originalBytes)} 减至 ${formatAttachmentSize(sentBytes)}，节省 ${Math.floor(100 * (1 - sentBytes / originalBytes))}%。` : '';
         if (failures.length) {
-          const summary = notice(`已上传 ${uploaded} / ${queue.length} 个文件。`, 'error');
+          const summary = notice(`已上传 ${uploaded} / ${queue.length} 个文件。${savings}`, 'error');
           const details = element('ul', 'attachment-errors');
           for (const failure of failures) details.append(element('li', '', failure));
           const report = element('div');
           report.append(summary, details);
           messages.replaceChildren(report);
-        } else announce(`已上传 ${uploaded} 个文件。可从附件库插入正文。`, 'good');
+        } else announce(`已上传 ${uploaded} 个文件。${savings}可从附件库插入正文。`, 'good');
       }, '上传失败');
     });
     const refresh = action('刷新附件库', refreshList);
