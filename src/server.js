@@ -7,6 +7,7 @@ const { zipSync } = require("fflate");
 const { createStorage } = require("./storage");
 const { createArticleIndex, publicArticle } = require("./article-index");
 const { buildFeed } = require("./feed");
+const { createObjectRouter } = require("./objects/router");
 const { validImageSource } = require("./image-source");
 const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
 
@@ -186,6 +187,10 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
 
   const admin = express.Router();
   app.use("/api/admin", admin);
+  admin.use("/objects", (_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  }, adminOnly, createObjectRouter(env));
   admin.post("/attachments", adminOnly, (req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (req.get("X-Blog-Request") !== "1" || !req.is("application/octet-stream")) {
@@ -348,7 +353,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
       res.setHeader("Cache-Control", file.endsWith(".woff2") ? "public, max-age=2592000" : "no-cache");
     },
   }));
-  app.get(["/", "/admin", "/articles/:id"], (_req, res) =>
+  app.get(["/", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
     res.set("Cache-Control", "no-cache").sendFile(path.join(publicDir, "index.html")));
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {
