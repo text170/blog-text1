@@ -211,6 +211,18 @@ function createSocial(env = process.env) {
     return access(user, (rows, me) => confirmed(rows, me, username));
   }
 
+  // One fresh relationship lookup per list, even when many friends have published.
+  function friendsById(user) {
+    return access(user, (rows, me) => {
+      const peers = new Map();
+      for (const row of rows) {
+        const peer = row.accepted && other(row, me);
+        if (peer) peers.set(peer.id, peer.username);
+      }
+      return peers;
+    });
+  }
+
   router.use((req, _res, next) => {
     if (!["GET", "HEAD"].includes(req.method) && (req.get("X-Blog-Request") !== "1" || !req.is("application/json"))) {
       throw fail(403, "请通过本站提交。");
@@ -278,7 +290,7 @@ function createSocial(env = process.env) {
     if (error.code === "SOCIAL_INPUT") return res.status(error.status).json({ error: error.message });
     next(error);
   });
-  return { router, friend };
+  return { router, friend, friendsById };
 }
 
 module.exports = { createSocial };

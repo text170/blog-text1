@@ -22,8 +22,14 @@ async function inspectUpload(filename, body) {
   return { name, extension, size: body.length, type: types[extension] };
 }
 
-function createAttachmentStore(env = process.env) {
-  const root = path.resolve(env.BLOG_DATA_DIR || "./data", "attachments");
+function createAttachmentStore(env = process.env, ownerId = "admin") {
+  if (ownerId !== "admin" && (typeof ownerId !== "string" ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ownerId))) {
+    throw new TypeError("Invalid attachment owner");
+  }
+  // Preserve legacy media paths while isolating each member's uploads.
+  const base = path.resolve(env.BLOG_DATA_DIR || "./data", "attachments");
+  const root = ownerId === "admin" ? base : path.join(base, ownerId);
   function directory(key) {
     if (typeof key !== "string" || !attachmentKey.test(key)) throw new TypeError("Invalid attachment key");
     return path.join(root, key);

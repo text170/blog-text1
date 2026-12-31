@@ -7,7 +7,7 @@ const sanitize = require("sanitize-html");
 const { zipSync } = require("fflate");
 const { startBlog } = require("./transport");
 const { createStorage } = require("./storage");
-const { createArticleIndex, publicArticle } = require("./article-index");
+const { createArticleIndex, publicArticle, withAuthor } = require("./article-index");
 const { buildFeed } = require("./feed");
 const { createMoodRouter } = require("./moods-router");
 const { moods } = require("./moods");
@@ -20,6 +20,9 @@ const publicDir = path.join(__dirname, "..", "public");
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const maxBody = 50_000;
 const fail = (res, status, error) => res.status(status).json({ error });
+const accountId = user => user.role === "admin" ? "admin" : user.id;
+const owns = (user, article) => !!user && article?.authorId === accountId(user) && article.author === user.username;
+const writerArticle = ({ authorId, ...article }) => article;
 
 const markdownOptions = {
     allowedTags: [...sanitize.defaults.allowedTags, "img", "del"],
@@ -101,17 +104,20 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   const app = express();
   const store = injectedStorage ?? await createStorage(env);
   const articleIndex = createArticleIndex(store, mediaReferences);
-  const attachments = createAttachmentStore(env);
   const auth = await createAuth(env, production || secureCookies);
   const social = createSocial(env);
-  async function audience(req) {
-    const user = auth.current(req);
-    if (user?.role === "admin") return "private";
-    if (user && await social.friend(user, "admin")) return "friends";
-    return "public";
+  function canRead(article, user, friends) {
+    if (article.visibility === undefined || article.visibility === "public" || owns(user, article)) return true;
+    return article.visibility === "friends" && !!article.author && friends?.get(article.authorId) === article.author;
   }
-  const canRead = (visibility = "public", group) => visibility === "public" || group === "private"
-    || (visibility === "friends" && group === "friends");
+  async function readable(req, article) {
+    if (!article || article.status !== "published") return false;
+    const user = auth.current(req);
+    if (canRead(article, user)) return true;
+    if (!user || article.visibility !== "friends") return false;
+    const friends = await social.friendsById(user);
+    return auth.current(req) === user && canRead(article, user, friends);
+  }
   const { adminOnly } = auth;
   let mediaWrite = Promise.resolve();
   let archiving = false;
@@ -151,13 +157,15 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     const { key } = req.params;
     if (!attachmentKey.test(key)) return fail(res, 404, "未找到该附件。");
     const index = await articleIndex.read();
-    const allowed = async index => index.media.get(key) || (index.restrictedMedia.has(key)
-      && canRead(index.restrictedMedia.get(key), await audience(req)));
-    if (!await allowed(index)) return fail(res, 404, "未找到该附件。");
-    const file = await attachments.read(key);
+    const source = index.mediaAccess.get(key);
+    if (!await readable(req, source)) return fail(res, 404, "未找到该附件。");
+    const file = await createAttachmentStore(env, source.authorId).read(key);
     // A withdrawal can finish while the file is being read.
-    if ((!articleIndex.isCurrent(index) || !index.media.get(key)) && !await allowed(await articleIndex.read())) {
-      return fail(res, 404, "未找到该附件。");
+    if (!articleIndex.isCurrent(index) || !index.media.get(key)) {
+      const latest = (await articleIndex.read()).mediaAccess.get(key);
+      if (!latest || latest.authorId !== source.authorId || !await readable(req, latest)) {
+        return fail(res, 404, "未找到该附件。");
+      }
     }
     return sendAttachment(file, res);
   });
@@ -169,10 +177,13 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
 
   app.get("/api/articles", async (req, res) => {
     const { published, restricted } = await articleIndex.read();
-    const group = restricted.length ? await audience(req) : "public";
-    const articles = group === "public" ? published
-      : published.concat(restricted.filter(row => canRead(row.visibility, group)))
-        .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+    const user = auth.current(req);
+    if (!user || !restricted.length) return res.json({ articles: published });
+    const friends = restricted.some(row => row.visibility === "friends" && !owns(user, row))
+      ? await social.friendsById(user) : null;
+    if (auth.current(req) !== user) return res.json({ articles: published });
+    const visible = restricted.filter(row => canRead(row, user, friends)).map(publicArticle);
+    const articles = published.concat(visible).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
     res.json({ articles });
   });
 
@@ -183,8 +194,8 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   });
 
   app.get("/api/articles/:id", async (req, res) => {
-    const article = uuidPattern.test(req.params.id) ? await store.get(req.params.id) : null;
-    if (!article || article.status !== "published" || !canRead(article.visibility, await audience(req))) {
+    const article = uuidPattern.test(req.params.id) ? withAuthor(await store.get(req.params.id)) : null;
+    if (!await readable(req, article)) {
       return fail(res, 404, "未找到该文章。");
     }
     res.json({ article: { ...publicArticle(article), html: renderMarkdown(article.body) } });
@@ -198,7 +209,31 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   const admin = express.Router();
   app.use("/api/admin", privateResponse, admin);
   admin.use("/objects", adminOnly, objects);
-  admin.post("/attachments", adminOnly, (req, res, next) => {
+  const jsonWrite = [(req, res, next) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)
+      && (req.get("X-Blog-Request") !== "1" || !req.is("application/json"))) {
+      return fail(res, 403, "请求必须使用 JSON 并携带博客请求标记。");
+    }
+    next();
+  }, express.json({ limit: "384kb", inflate: false })];
+
+  admin.get("/session", auth.adminSession);
+  admin.post("/login", jsonWrite, auth.adminLogin);
+  admin.post("/logout", jsonWrite, auth.adminLogout);
+
+  // The legacy admin endpoints and the member studio share one owner-scoped router.
+  const writer = express.Router();
+  admin.use(adminOnly, writer);
+  app.use("/api/writer", privateResponse, auth.requireUser, writer);
+  writer.use((req, res, next) => {
+    const expected = req.get("X-Blog-Author");
+    if (expected !== undefined && expected !== encodeURIComponent(req.blogUser.username)) {
+      return fail(res, 409, "登录账号已切换，请刷新页面后再写作。");
+    }
+    req.attachments = createAttachmentStore(env, accountId(req.blogUser));
+    next();
+  });
+  writer.post("/attachments", (req, res, next) => {
     if (req.get("X-Blog-Request") !== "1" || !req.is("application/octet-stream")) {
       return fail(res, 403, "附件上传必须携带博客请求标记。");
     }
@@ -209,25 +244,14 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     catch { return fail(res, 400, "附件文件名格式不正确。"); }
     const info = await inspectUpload(filename, req.body);
     if (!info) return fail(res, 415, "仅支持有效的 JPEG、PNG、WebP、GIF、PDF 和 ZIP 附件。");
-    const attachment = await serializeMediaChange(() => attachments.save(info, req.body));
+    const attachment = await serializeMediaChange(() => req.attachments.save(info, req.body));
     return res.status(201).json({ attachment });
   });
-  admin.use((req, res, next) => {
-    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)
-      && (req.get("X-Blog-Request") !== "1" || !req.is("application/json"))) {
-      return fail(res, 403, "请求必须使用 JSON 并携带博客请求标记。");
-    }
-    next();
-  }, express.json({ limit: "384kb" }));
+  writer.use(jsonWrite);
+  writer.get("/moods", (_req, res) => res.json({ moods }));
 
-  admin.get("/session", auth.adminSession);
-  admin.post("/login", auth.adminLogin);
-  admin.post("/logout", auth.adminLogout);
-  admin.use(adminOnly);
-  admin.get("/moods", (_req, res) => res.json({ moods }));
-
-  admin.get("/attachments", async (_req, res) => res.json({ attachments: await attachments.list() }));
-  admin.post("/attachments/archive", async (req, res) => {
+  writer.get("/attachments", async (req, res) => res.json({ attachments: await req.attachments.list() }));
+  writer.post("/attachments/archive", async (req, res) => {
     const { keys } = req.body ?? {};
     if (!Array.isArray(keys) || !keys.length || keys.length > 20
       || keys.some((key) => typeof key !== "string" || !attachmentKey.test(key))) {
@@ -237,14 +261,14 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     archiving = true;
     try {
       const unique = [...new Set(keys)];
-      const metadata = await Promise.all(unique.map(attachments.get));
+      const metadata = await Promise.all(unique.map(req.attachments.get));
       if (metadata.some((row) => !row)) return fail(res, 404, "所选附件已不存在。");
       if (metadata.reduce((sum, item) => sum + item.size, 0) > 50 * 1024 * 1024) {
         return fail(res, 413, "每个 ZIP 的原始附件总大小不能超过 50 MiB。");
       }
       const entries = Object.create(null);
       for (const [i, key] of unique.entries()) {
-        const file = await attachments.read(key);
+        const file = await req.attachments.read(key);
         if (!file) return fail(res, 404, "所选附件已不存在。");
         entries[`${String(i + 1).padStart(2, "0")}-${file.attachment.name}`] = file.body;
       }
@@ -255,36 +279,37 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
       archiving = false;
     }
   });
-  admin.get("/attachments/:key", async (req, res) => {
+  writer.get("/attachments/:key", async (req, res) => {
     const { key } = req.params;
-    const file = attachmentKey.test(key) ? await attachments.read(key) : null;
+    const file = attachmentKey.test(key) ? await req.attachments.read(key) : null;
     return sendAttachment(file, res, req.query.download === "1");
   });
-  admin.delete("/attachments/:key", (req, res) => serializeMediaChange(async () => {
+  writer.delete("/attachments/:key", (req, res) => serializeMediaChange(async () => {
     const { key } = req.params;
-    if (!attachmentKey.test(key) || !(await attachments.get(key))) return fail(res, 404, "未找到该附件。");
+    if (!attachmentKey.test(key) || !(await req.attachments.get(key))) return fail(res, 404, "未找到该附件。");
     // Check even out-of-process edits before an irreversible removal.
     articleIndex.invalidate();
     if ((await articleIndex.read()).media.has(key)) {
       return fail(res, 409, "仍有文章引用此附件。请先移除引用并保存文章。");
     }
-    await attachments.remove(key);
+    await req.attachments.remove(key);
     return res.json({ deleted: true });
   }));
 
-  admin.get("/articles", async (_req, res) => {
-    res.json({ articles: (await articleIndex.read()).admin });
+  writer.get("/articles", async (req, res) => {
+    const { admin: rows } = await articleIndex.read();
+    res.json({ articles: rows.filter(row => owns(req.blogUser, row)).map(writerArticle) });
   });
-  admin.get("/articles/:id", async (req, res) => {
-    const article = uuidPattern.test(req.params.id) ? await store.get(req.params.id) : null;
-    if (!article) return fail(res, 404, "未找到该文章。");
-    res.json({ article });
+  writer.get("/articles/:id", async (req, res) => {
+    const article = uuidPattern.test(req.params.id) ? withAuthor(await store.get(req.params.id)) : null;
+    if (!owns(req.blogUser, article)) return fail(res, 404, "未找到该文章。");
+    res.json({ article: writerArticle(article) });
   });
-  admin.post("/preview", (req, res) => {
+  writer.post("/preview", (req, res) => {
     if (typeof req.body?.body !== "string" || req.body.body.length > maxBody) {
       return fail(res, 400, "正文不能超过 50,000 个字符。");
     }
-    res.json({ html: renderMarkdown(req.body.body, { mediaUrl: (key) => `/api/admin/attachments/${key}` }) });
+    res.json({ html: renderMarkdown(req.body.body, { mediaUrl: (key) => `${req.baseUrl}/attachments/${key}` }) });
   });
 
   async function saveArticle(req, res, previous) {
@@ -296,28 +321,31 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     const article = {
       id: previous?.id ?? randomUUID(),
       ...input,
+      author: req.blogUser.username,
+      authorId: accountId(req.blogUser),
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
       publishedAt: previous?.publishedAt ?? (input.status === "published" ? now : null),
     };
     return serializeMediaChange(async () => {
       for (const key of mediaReferences(input.body)) {
-        if (!(await attachments.get(key))) return fail(res, 400, "正文引用了不存在的附件，请移除链接或重新上传。");
+        if (!(await req.attachments.get(key))) return fail(res, 400, "正文引用了不存在的附件，请移除链接或重新上传。");
       }
+      if (auth.current(req) !== req.blogUser) return fail(res, 401, "请重新登录后保存。");
       try {
         await store.save(article);
       } finally {
         // A failed network response can still mean COS committed the write.
         articleIndex.invalidate();
       }
-      return res.status(previous ? 200 : 201).json({ article });
+      return res.status(previous ? 200 : 201).json({ article: writerArticle(article) });
     });
   }
 
-  admin.post("/articles", (req, res) => saveArticle(req, res, null));
-  admin.put("/articles/:id", async (req, res) => {
-    const previous = uuidPattern.test(req.params.id) ? await store.get(req.params.id) : null;
-    if (!previous) return fail(res, 404, "未找到该文章。");
+  writer.post("/articles", (req, res) => saveArticle(req, res, null));
+  writer.put("/articles/:id", async (req, res) => {
+    const previous = uuidPattern.test(req.params.id) ? withAuthor(await store.get(req.params.id)) : null;
+    if (!owns(req.blogUser, previous)) return fail(res, 404, "未找到该文章。");
     return saveArticle(req, res, previous);
   });
 
@@ -330,7 +358,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
       res.setHeader("Cache-Control", file.endsWith(".woff2") ? "public, max-age=2592000" : "no-cache");
     },
   }));
-  app.get(["/", "/account", "/moods", "/storage", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
+  app.get(["/", "/account", "/write", "/moods", "/storage", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
     res.set("Cache-Control", "no-cache").sendFile("index.html", { root: publicDir }));
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {
