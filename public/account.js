@@ -5,7 +5,7 @@ export function validPassword(value) {
 }
 
 export async function mountAccount(signal, ui, { label, eyebrow, description, stylesheet, icon, open }) {
-  const { main, adminNav, api, element, errorText, notice, renderRoute, sessionChanged } = ui;
+  const { main, showAccount, readSession, api, element, errorText, notice, renderRoute, sessionChanged } = ui;
   for (const href of ['/account.css', stylesheet]) {
     const css = element('link');
     css.rel = 'stylesheet';
@@ -19,12 +19,13 @@ export async function mountAccount(signal, ui, { label, eyebrow, description, st
   let registrationEnabled;
 
   function enter(user) {
-    adminNav.hidden = user.role !== 'admin';
+    showAccount(user, registrationEnabled);
     return open(page, signal, ui, user, login);
   }
 
   function login(note) {
-    adminNav.hidden = true;
+    if (signal.aborted) return;
+    showAccount(null, registrationEnabled);
     const form = element('form', 'login-panel obj-login');
     form.method = 'post';
     form.noValidate = true;
@@ -160,7 +161,7 @@ export async function mountAccount(signal, ui, { label, eyebrow, description, st
   }
 
   try {
-    const session = await api('/api/auth/session', signal);
+    const session = await readSession(signal);
     if (signal.aborted) return;
     registrationEnabled = session.registrationEnabled;
     if (session.authenticated && session.user) await enter(session.user);

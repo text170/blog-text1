@@ -19,6 +19,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
   assert.ok(home.includes('src="./reading-list.js"'));
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
+  assert.ok(!home.includes('class="nav-account"'));
   assert.ok(!home.includes('class="nav-storage"'));
   assert.ok(!home.includes('class="nav-moods"'));
   const expected = articles.filter((article) => article.status === "published")

@@ -115,7 +115,7 @@ function staticPage(template, data, base) {
       </article>`
     : staticArchive(data.articles);
   return template
-    .replace(/^[^\S\r\n]*<a class="nav-(?:admin|storage|moods)"[^\r\n]+\r?\n/gm, "")
+    .replace(/^[^\S\r\n]*<a class="nav-(?:admin|account|storage|moods)"[^\r\n]+\r?\n/gm, "")
     .replaceAll(/(href|src)="\/(?!\/)/g, (_, attr) => `${attr}="${base}`)
     .replace(/<title>.*?<\/title>/, () => `<title>${escapeHtml(title)}</title>`)
     .replace(/<noscript>.*?<[/]noscript>/, () => fallback)

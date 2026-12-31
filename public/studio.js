@@ -66,9 +66,9 @@ export function mountStudio(signal, ui) {
     page.append(notice('正在检查登录状态…'));
     main.replaceChildren(page);
     try {
-      const { authenticated } = await api('/api/admin/session', signal);
+      const { user } = await ui.readSession(signal);
       if (signal.aborted) return;
-      if (authenticated) await dashboard(page, signal);
+      if (user?.role === 'admin') await dashboard(page, signal);
       else login(page, signal);
     } catch (error) {
       if (!signal.aborted) page.replaceChildren(notice(errorText(error, '无法打开写作后台'), 'error', () => void renderRoute()));
@@ -120,6 +120,7 @@ export function mountStudio(signal, ui) {
         const { authenticated } = await api('/api/admin/login', signal, 'POST', { password: password.value });
         if (signal.aborted) return;
         if (!authenticated) throw new Error('未能建立登录会话');
+        ui.showAccount({ username: 'admin', role: 'admin' });
         sessionChanged();
         password.value = '';
         await dashboard(page, signal);
@@ -478,6 +479,7 @@ export function mountStudio(signal, ui) {
         await api('/api/admin/logout', signal, 'POST', {});
         if (!signal.aborted) {
           sessionChanged();
+          void ui.readSession(signal).catch(() => { if (!signal.aborted) ui.showAccount(null); });
           editorController?.abort();
           login(page, signal, notice('已退出登录。', 'good'));
         }

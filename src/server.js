@@ -330,7 +330,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
       res.setHeader("Cache-Control", file.endsWith(".woff2") ? "public, max-age=2592000" : "no-cache");
     },
   }));
-  app.get(["/", "/moods", "/storage", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
+  app.get(["/", "/account", "/moods", "/storage", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
     res.set("Cache-Control", "no-cache").sendFile("index.html", { root: publicDir }));
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {

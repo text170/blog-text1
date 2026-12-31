@@ -2,6 +2,7 @@
 
 const main = document.querySelector('#main');
 const adminNav = document.querySelector('.nav-admin');
+const accountNav = document.querySelector('.nav-account');
 const moodNav = document.querySelector('.nav-moods');
 const storageNav = document.querySelector('.nav-storage');
 const staticTemplate = document.querySelector("#static-blog");
@@ -495,22 +496,37 @@ function isStorage(path) {
   return path === '/storage' || path === '/admin/cos';
 }
 
+function showAccount(user, registrationEnabled = true) {
+  accountNav.querySelector('span').textContent = user ? '账号管理' : registrationEnabled ? '登录 / 注册' : '登录';
+  accountNav.title = user ? user.username + ' · 账号管理' : '账号中心';
+  const path = routePath(location.pathname);
+  adminNav.hidden = user ? user.role !== 'admin' : isStorage(path) || path === '/moods' || path === '/account';
+}
+
+async function readSession(signal) {
+  const session = await api('/api/auth/session', signal);
+  if (!signal.aborted) showAccount(session.user, session.registrationEnabled);
+  return session;
+}
+
 async function privatePage(signal, path) {
   recentTitles = null;
   const journal = path === '/moods';
-  const label = journal ? '心情手记' : isStorage(path) ? '对象存储' : '写作后台';
+  const center = path === '/account';
+  const label = center ? '账号中心' : journal ? '心情手记' : isStorage(path) ? '对象存储' : '写作后台';
   title(label);
   main.replaceChildren();
   // Cookies are shared across tabs. Never leave the previous account's files on screen.
   sessionChanges?.addEventListener('message', () => {
-    if (journal || !editing.hasChanges()) void renderRoute();
+    if (center || journal || !editing.hasChanges()) void renderRoute();
   }, { signal });
   try {
-    const mount = journal ? (await import('/moods.js')).mountMoods
+    const mount = center ? (await import('/center.js')).mountCenter
+      : journal ? (await import('/moods.js')).mountMoods
       : isStorage(path) ? (await import('/objects.js')).mountStorage : (await import('/studio.js')).mountStudio;
     if (!signal.aborted) await mount(signal, {
       main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute,
-      adminNav, readingStats, sessionChanged: () => sessionChanges?.postMessage(null),
+      adminNav, readingStats, showAccount, readSession, sessionChanged: () => sessionChanges?.postMessage(null),
     });
   } catch (error) {
     if (!signal.aborted) statePage('无法加载' + label, errorText(error, '载入失败'), 'error', () => void renderRoute());
@@ -563,7 +579,8 @@ async function renderRoute(moveFocus = false) {
     return;
   }
   const storage = isStorage(path);
-  adminNav.hidden = storage || path === '/moods';
+  if (path === '/account') accountNav.setAttribute('aria-current', 'page');
+  else accountNav.removeAttribute('aria-current');
   if (path === '/moods') moodNav.setAttribute('aria-current', 'page');
   else moodNav.removeAttribute('aria-current');
   if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
@@ -571,6 +588,7 @@ async function renderRoute(moveFocus = false) {
   if (storage) storageNav.setAttribute('aria-current', 'page');
   else storageNav.removeAttribute('aria-current');
   if (path === '/' || path.startsWith('/articles/')) {
+    void readSession(signal).catch(() => { if (!signal.aborted) showAccount(null); });
     sessionChanges?.addEventListener('message', () => {
       recentTitles = null;
       void renderRoute();
@@ -582,7 +600,7 @@ async function renderRoute(moveFocus = false) {
     await ready;
     return;
   }
-  if (path === '/admin' || storage || path === '/moods') await privatePage(signal, path);
+  if (path === '/admin' || storage || path === '/moods' || path === '/account') await privatePage(signal, path);
   else {
     const match = /^\/articles\/([^/]+)$/.exec(path);
     let id;
@@ -602,7 +620,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.search) return;
   const path = routePath(url.pathname);
-  if (path !== '/' && path !== '/admin' && path !== '/moods' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
+  if (path !== '/' && path !== '/admin' && path !== '/account' && path !== '/moods' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
   if (path === routePath(location.pathname)) return;
   event.preventDefault();
   if (!confirmLeaving()) return;
@@ -622,13 +640,14 @@ window.addEventListener('popstate', () => {
 // A history restore can bypass initial loading and reuse an obsolete session.
 function clearOnHide() {
   const path = routePath(location.pathname);
-  return !snapshot && (isStorage(path) || path === '/moods' || !!main.querySelector('.article-privacy'));
+  return !snapshot && (isStorage(path) || path === '/account' || path === '/moods' || !!main.querySelector('.article-privacy'));
 }
 let refreshOnRestore = false;
 window.addEventListener('pagehide', () => {
   refreshOnRestore = clearOnHide();
   if (refreshOnRestore) {
     currentPage.abort();
+    showAccount(null);
     main.replaceChildren();
   }
 });

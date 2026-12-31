@@ -56,6 +56,9 @@ test("storage entry points and registration policy", async t => {
   const home = await (await request("/")).text();
   assert.match(home, /href="\/storage"/);
   assert.match(home, /href="\/admin"/);
+  assert.match(home, /href="\/account".*登录 \/ 注册/);
+  assert.match(await (await request("/account")).text(), /class="nav-account"/);
+  for (const file of ["/account.js", "/center.js", "/center.css", "/security.js"]) await request(file);
   for (const url of ["/storage", "/admin/cos"]) assert.match(await (await request(url)).text(), /<html/i);
   assert.deepEqual(await session(), guest);
   await request("/api/objects", 401);
