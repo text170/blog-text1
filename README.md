@@ -4,23 +4,29 @@
 
 ## 本地运行
 
-需要 Node.js **22.13 或更新版本**。在 PowerShell 中执行：
+建议使用 Node.js 24，并确保能使用 OpenSSL。Windows 可以使用 Git for Windows 自带的 OpenSSL。首次运行时在 PowerShell 中安装依赖并准备配置文件。
 
 ```powershell
 npm.cmd ci
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-在 `.env` 中设置 `BLOG_ADMIN_PASSWORD`（建议使用密码管理器生成至少 20 个字符的独立密码，程序要求至少 12 个字符），然后运行：
+新安装时在 `.env` 中设置 `BLOG_ADMIN_PASSWORD`，使用至少 12 个字符的独立密码。升级时保留原有配置和数据目录。用下列命令启动。
 
 ```powershell
 npm.cmd start
 ```
 
-- 首页：<http://127.0.0.1:3000/>。本地模式默认提供示例文章。
-- 后台：<http://127.0.0.1:3000/admin>。密码未设置时前台仍可浏览，但后台不能登录。
+- 打开 [本地首页](https://127.0.0.1:3443/)，从顶部导航进入 [对象存储](https://127.0.0.1:3443/storage) 或 [写作后台](https://127.0.0.1:3443/admin)。首次运行默认提供示例文章。
+- 在对象存储页用 `admin` 和原后台密码登录即可访问管理员原有的文件。写作后台仍只需输入原密码。管理员密码为空时无法登录管理员账号。
 - 在后台新建文章并填写标题、摘要。在正文上方的「格式与插入」选择标题、加粗、列表、引用、代码、链接或图片，效果直接显示在编辑区。可随时切到「Markdown 源码」；含表格、任务列表或原始 HTML 的文章保留源码编辑，以免丢失内容。保存为草稿或发布仍需手动操作。
-- 测试：`npm.cmd test`。测试不访问公网或真实 COS 桶。
+- 运行 `npm.cmd test` 执行离线测试，不访问真实 COS 桶。
+
+### 本机 HTTPS
+
+首次启动自动为 `localhost` 和 `127.0.0.1` 生成有效期一年的自签名证书，仅监听 `127.0.0.1`。浏览器会显示证书警告。只在访问自己的本机站点时，对照终端输出核对证书的 SHA-256 指纹再继续。程序不会修改系统或浏览器的信任设置。证书和私钥保存在已排除出 Git 和 Docker 的 `.local-tls/`，请勿分享私钥。证书到期后停服，将该目录移到项目外，重启即可重新生成。
+
+默认 HTTPS 端口为 `BLOG_HTTPS_PORT=3443`，支持 TLS 1.2 和 1.3。原 `PORT=3000` 只负责跳转 GET 和 HEAD 请求，拒绝明文登录、注册和文件写入。客户端应直接使用 HTTPS。升级后请重新登录。
 
 ## 阅读与订阅
 
@@ -62,7 +68,9 @@ git status --short
 
 ## 对象存储管理系统（测试分支）
 
-登录 [本地管理页](http://127.0.0.1:3000/admin/cos) 可新建文件夹、批量上传、搜索、排序、预览、下载和删除测试文件。管理系统与写作后台共用登录，本地模拟桶单独存储。当前未连接腾讯云。详见[本地验收与 COS 接入准备](docs/cos-manager.md)。
+首页点击「对象存储」即可登录或注册。普通用户只能管理自己的文件，不能编辑文章或访问后台附件。每个账号可使用 512 MiB，单文件上限 10 MiB。当前文件保存在本机，未连接腾讯云。GitHub Pages 静态版只提供阅读功能。详见[本地验收与 COS 接入准备](docs/cos-manager.md)。
+
+注册默认开启。设置 `BLOG_REGISTRATION=false` 并重启可关闭注册，已有账号仍可登录。开放到公网前请评估磁盘容量和注册范围，每个新账号都有独立额度，当前没有全站容量上限。
 
 ## 腾讯云 COS（博客文章库）
 
@@ -85,7 +93,7 @@ git status --short
 3. 运行 `docker compose up -d --build`。Caddy 在 DNS 和端口可达后申请 HTTPS 证书。用 `docker compose logs -f blog caddy` 检查启动日志。
 4. 访问 `https://你的域名/healthz` 确认进程可达，再访问 `/admin` 登录，创建草稿、发布、确认前台能访问，再撤回测试文。健康接口不检查 COS；发布并读取测试文章才验证云存储。
 
-也可以部署到支持常驻 Node 进程的平台：构建用 `npm ci`，启动用 `npm start`，配置 `NODE_ENV=production` 和 `HOST=0.0.0.0`，由平台提供 HTTPS。静态托管（例如 GitHub Pages 或直接使用 COS 静态网站）不能运行此后台。
+Compose 已配置 `BLOG_TRUST_PROXY=true`，只向公网开放 Caddy，容器间通过私有网络转发。手动部署时使用 `npm ci` 和 `npm start`，设置 `NODE_ENV=production`，仅在应用端口只能由可信的单层 HTTPS 代理访问、且该代理负责设置 `X-Forwarded-Proto` 时启用此配置。生产服务会拒绝明文请求。
 
 ## 发布代码与后续扩展
 
@@ -96,4 +104,4 @@ git remote add origin https://github.com/你的账号/你的仓库.git
 git push -u origin main
 ```
 
-生产环境应只通过 HTTPS 访问：后台 Cookie 为 `Secure`，浏览器无法通过公网 HTTP 登录。Demo 当前面向单站长、单实例，登录会话在内存中，重启后需要重新登录。前台、HTTP API 与存储适配器已分开；文章数量较多时可为列表增加索引与分页，扩展多实例时应首先替换内存会话和登录限流，并增加并发写入保护。
+当前支持一位站长、多个普通账号、单个服务实例。登录会话保存在内存中，有效期为 8 小时，重启后需要重新登录。会话 Cookie 设置了 `Secure`、`HttpOnly` 和 `SameSite=Strict`。扩展多实例时需要共享会话、登录限流和并发写入保护。
