@@ -273,6 +273,13 @@ function showEntries(articles, count, results) {
   filter();
 }
 
+let recentTitles;
+function rememberTitles(articles) {
+  const titles = articles.map(({ id, title }) => ({ id, title }));
+  recentTitles = titles.length <= 4096 ? { titles, expires: Date.now() + 30000 } : null;
+  return titles;
+}
+
 async function home(signal) {
   main.innerHTML = homeMarkup; // Static document markup only.
   startClock(signal);
@@ -285,6 +292,7 @@ async function home(signal) {
     try {
       const { articles } = snapshot ?? await api('/api/articles', signal);
       if (signal.aborted) return;
+      if (!snapshot) rememberTitles(articles);
       showEntries(articles, count, results);
     } catch (error) {
       if (!signal.aborted) results.replaceChildren(notice(errorText(error, '无法载入文章'), 'error', load));
@@ -295,10 +303,58 @@ async function home(signal) {
   await load();
 }
 
-function readingTime(text) {
+function readingStats(text) {
   const han = text.match(/\p{Script=Han}/gu)?.length ?? 0;
   const words = text.replace(/\p{Script=Han}/gu, ' ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
-  return `约 ${Math.max(1, Math.ceil(han / 300 + words / 200))} 分钟读完`;
+  return { count: han + words, minutes: Math.max(1, Math.ceil(han / 300 + words / 200)) };
+}
+
+function readingProgress(page, prose, signal) {
+  const bar = element('progress', 'reading-progress');
+  bar.setAttribute('aria-label', '阅读进度');
+  page.prepend(bar);
+  function update() {
+    const { top, height } = prose.getBoundingClientRect();
+    const distance = height - window.innerHeight;
+    bar.hidden = distance <= 0;
+    if (!bar.hidden) bar.value = Math.min(1, Math.max(0, -top / distance));
+  }
+  const observer = new ResizeObserver(update);
+  observer.observe(page);
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+  window.addEventListener('scroll', update, { signal, passive: true });
+  window.addEventListener('resize', update, { signal });
+  update();
+}
+
+function adjacentArticles(end, id, signal) {
+  const show = ({ older, newer }) => {
+    for (const [item, label, direction] of [[older, '← 上一篇', 'prev'], [newer, '下一篇 →', 'next']]) {
+      if (!item) continue;
+      const link = anchor('', articlePath(item.id), 'reading-' + direction);
+      link.rel = direction;
+      link.append(element('span', '', label), element('strong', '', item.title));
+      end.append(link);
+    }
+  };
+  if (snapshot) return show(snapshot.adjacent || {});
+
+  function fromList(titles) {
+    const index = titles.findIndex(item => item.id === id);
+    if (index >= 0) show({ older: titles[index + 1], newer: titles[index - 1] });
+  }
+  if (recentTitles?.expires > Date.now()) return fromList(recentTitles.titles);
+  // Direct links should render without waiting for the archive or scanning COS.
+  const observer = new IntersectionObserver(async ([entry]) => {
+    if (!entry.isIntersecting || signal.aborted) return;
+    observer.disconnect();
+    try {
+      const { articles } = await api('/api/articles', signal);
+      if (!signal.aborted) fromList(rememberTitles(articles));
+    } catch { /* The index link remains usable if this optional request fails. */ }
+  }, { rootMargin: '400px' });
+  observer.observe(end);
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 }
 
 function articleTools(id) {
@@ -366,13 +422,18 @@ async function reading(id, signal) {
     const meta = element('div', 'article-meta');
     const prose = rendered || element('div', 'prose');
     if (!rendered) renderSanitizedMarkdown(prose, article.html);
-    meta.append(publishedTime(article.publishedAt), ' · ', readingTime(prose.textContent));
+    meta.append(publishedTime(article.publishedAt), ' · ', `约 ${readingStats(prose.textContent).minutes} 分钟读完`);
     head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
     page.append(articleTools(article.id), head);
     appendContents(page, prose);
-    page.append(prose, anchor('← 更多文章', siteHome + '#articles', 'reading-end'));
+    const end = element('nav', 'reading-end');
+    end.setAttribute('aria-label', '继续阅读');
+    end.append(anchor('全部文章', siteHome + '#articles', 'reading-all'));
+    page.append(prose, end);
     main.replaceChildren(page);
+    readingProgress(page, prose, signal);
+    adjacentArticles(end, article.id, signal);
   } catch (error) {
     if (signal.aborted) return;
     if (error.status === 404) statePage('找不到这篇文章', '这篇文章尚未发布，或链接已失效。');
@@ -389,6 +450,7 @@ function isStorage(path) {
 }
 
 async function privatePage(signal, storage) {
+  recentTitles = null;
   const label = storage ? '对象存储' : '写作后台';
   title(label);
   main.replaceChildren();
@@ -400,7 +462,7 @@ async function privatePage(signal, storage) {
     const mount = storage ? (await import('/objects.js')).mountStorage : (await import('/studio.js')).mountStudio;
     if (!signal.aborted) await mount(signal, {
       main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute,
-      adminNav, sessionChanged: () => sessionChanges?.postMessage(null),
+      adminNav, readingStats, sessionChanged: () => sessionChanges?.postMessage(null),
     });
   } catch (error) {
     if (!signal.aborted) statePage('无法加载' + label, errorText(error, '载入失败'), 'error', () => void renderRoute());
