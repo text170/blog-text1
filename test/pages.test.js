@@ -40,6 +40,10 @@ test("GitHub Pages ships the complete webfont and attribution beside the stylesh
   t.after(() => fs.rm(out, { recursive: true, force: true }));
   await exportPages(out, { contentDir: path.join(out, "missing-content") });
   const css = await fs.readFile(path.join(out, "styles.css"), "utf8");
+  assert.ok(css.includes('"HuiwenFirst", "HuWenMingChaoTi"'));
+  const first = await fs.readFile(path.join(out, "fonts", "HuiwenFirst.woff2"));
+  assert.equal(first.toString("ascii", 0, 4), "wOF2");
+  assert.ok(first.length < 400000);
   assert.ok(css.includes('url("./fonts/HuWenMingChaoTi.woff2")'));
   const font = await fs.readFile(path.join(out, "fonts", "HuWenMingChaoTi.woff2"));
   assert.equal(font.toString("ascii", 0, 4), "wOF2");
@@ -113,15 +117,14 @@ test("stage selects one published article and Pages deploys only its rendered at
   const page = await fs.readFile(path.join(out, "articles", article.id, "index.html"), "utf8");
   const fallback = page.split('<template id="static-blog">')[0];
   const data = staticData(page).article;
-  for (const html of [fallback, data.html]) {
-    assert.ok(html.includes(`src="../../media/${image.key}"`));
-    assert.ok(html.includes(`src="${inline}"`));
-    assert.ok(html.includes(`src="https://example.com/picture.webp"`));
-    assert.ok(html.includes(`href="../../media/${pdf.key}"`));
-    assert.ok(!html.includes(`src="/media/`));
-    assert.ok(!html.includes(`href="/media/`));
-  }
-  assert.deepEqual(Object.keys(data).sort(), ["html", "id", "publishedAt", "summary", "title", "updatedAt"]);
+  assert.ok(fallback.includes(`src="../../media/${image.key}"`));
+  assert.ok(fallback.includes(`src="${inline}"`));
+  assert.equal(page.split(inline).length, 2, "inline images are sent only once");
+  assert.ok(fallback.includes(`src="https://example.com/picture.webp"`));
+  assert.ok(fallback.includes(`href="../../media/${pdf.key}"`));
+  assert.ok(!fallback.includes(`src="/media/`));
+  assert.ok(!fallback.includes(`href="/media/`));
+  assert.deepEqual(Object.keys(data).sort(), ["id", "publishedAt", "summary", "title", "updatedAt"]);
   assert.ok(!page.includes("runtime-private-"));
 });
 

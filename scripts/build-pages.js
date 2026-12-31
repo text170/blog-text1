@@ -84,7 +84,8 @@ async function collectArticles(contentDir) {
 
 function staticPage(template, data, base) {
   const title = data.article ? `${data.article.title} · 纸间` : "纸间 · Paper & Pixels";
-  const payload = escapeHtml(JSON.stringify(data));
+  // The HTML is already present in the document, including any embedded images.
+  const payload = escapeHtml(JSON.stringify(data.article ? { article: publicArticle(data.article) } : data));
   const fallback = data.article
     ? `<article class="reading-page"><a href="../../#articles">← 返回文章列表</a><h1>${escapeHtml(data.article.title)}</h1><div class="prose">${data.article.html}</div></article>`
     : `<section class="archive" id="articles"><h1>最新文章</h1><ul>${data.articles.map(({ id, title }) => `<li><a href="articles/${id}/">${escapeHtml(title)}</a></li>`).join("")}</ul></section>`;
@@ -117,7 +118,7 @@ async function exportPages(directory, { contentDir = snapshotDirectory, baseUrl 
   }
   await fs.mkdir(directory, { recursive: true });
   await fs.mkdir(path.join(directory, "fonts"), { recursive: true });
-  for (const name of ["styles.css", "app.js", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt"]) {
+  for (const name of ["styles.css", "app.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt"]) {
     await fs.copyFile(path.join(assets, name), path.join(directory, name));
   }
   await fs.writeFile(path.join(directory, ".nojekyll"), "");
