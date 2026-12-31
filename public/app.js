@@ -135,7 +135,17 @@ const homeMarkup = [
   '  </svg>',
   '</section>',
   '<section id="articles" class="archive" aria-labelledby="archive-title" tabindex="-1">',
-  '  <div class="section-head"><div><p class="eyebrow">01 / THE ARCHIVE</p><h2 id="archive-title">最新文章</h2></div><p class="section-count" id="entry-count"></p></div>',
+  '  <div class="section-head">',
+  '    <div class="archive-heading"><p class="eyebrow">01 / THE ARCHIVE</p><h2 id="archive-title">最新文章</h2><p class="section-count" id="entry-count" role="status"></p></div>',
+  '    <form class="archive-filters" role="search" aria-label="搜索文章" hidden>',
+  '      <label class="archive-search">',
+  '        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="m12.5 12.5 5.5 5.5"/></svg>',
+  '        <input type="search" id="entry-search" aria-label="搜索标题或摘要" placeholder="搜索标题或摘要" maxlength="420">',
+  '      </label>',
+  '      <select id="entry-year" aria-label="按年份筛选"><option value="">全部年份</option></select>',
+  '      <button type="reset" class="text-action" disabled>重置</button>',
+  '    </form>',
+  '  </div>',
   '  <div id="entry-results" aria-busy="true"></div>',
   '</section>',
 ].join('');
@@ -162,6 +172,76 @@ function entryCard(article, index) {
   return entry;
 }
 
+function searchText(text) {
+  return text.normalize('NFKC').trim().toLowerCase();
+}
+
+function showEntries(articles, count, results) {
+  if (!articles.length) {
+    count.textContent = '共 0 篇';
+    results.replaceChildren(notice('还没有公开文章，欢迎过些时候再来看看。'));
+    return;
+  }
+  const filters = main.querySelector('.archive-filters');
+  const search = filters.querySelector('#entry-search');
+  const year = filters.querySelector('#entry-year');
+  const reset = filters.querySelector('button');
+  const formatYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' });
+  const entries = articles.map((article, index) => {
+    const date = Date.parse(article.publishedAt);
+    return {
+      article, index,
+      year: Number.isNaN(date) ? '' : formatYear.format(date),
+      text: searchText(`${article.title}\n${article.summary ?? ''}`),
+    };
+  });
+  for (const value of new Set(entries.map(entry => entry.year))) {
+    if (value) year.add(new Option(`${value} 年`, value));
+  }
+
+  function filter() {
+    const query = searchText(search.value);
+    const terms = query.split(/\s+/);
+    const matches = entries.filter(entry => (!year.value || entry.year === year.value)
+      && terms.every(term => entry.text.includes(term)));
+    reset.disabled = !search.value && !year.value;
+    count.textContent = `${query || year.value ? '找到' : '共'} ${matches.length} 篇`;
+    if (!matches.length) {
+      results.replaceChildren(notice('没有匹配的文章，试试其他关键词或年份。'));
+      return;
+    }
+    const list = element('ul', 'entries');
+    const more = action('加载更多', () => appendBatch(true));
+    more.classList.add('more-entries');
+    let shown = 0;
+    function appendBatch(focus = false) {
+      const batch = matches.slice(shown, shown + 12).map(({ article, index }) => entryCard(article, index));
+      shown += batch.length;
+      list.append(...batch);
+      more.hidden = shown === matches.length;
+      if (focus) batch[0].querySelector('a').focus({ preventScroll: true });
+    }
+    appendBatch();
+    results.replaceChildren(list, more);
+  }
+
+  search.addEventListener('input', event => { if (!event.isComposing) filter(); });
+  search.addEventListener('compositionend', filter);
+  year.addEventListener('change', filter);
+  filters.addEventListener('reset', event => {
+    event.preventDefault();
+    search.value = year.value = '';
+    filter();
+    search.focus();
+  });
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    results.querySelector('.entry a')?.focus();
+  });
+  filters.hidden = false;
+  filter();
+}
+
 async function home(signal) {
   main.innerHTML = homeMarkup; // Static document markup only.
   const results = main.querySelector('#entry-results');
@@ -172,14 +252,7 @@ async function home(signal) {
     try {
       const { articles } = snapshot ?? await api('/api/articles', signal);
       if (signal.aborted) return;
-      count.textContent = `共 ${articles.length} 篇`;
-      if (articles.length) {
-        const list = element('ul', 'entries');
-        list.append(...articles.map(entryCard));
-        results.replaceChildren(list);
-      } else {
-        results.replaceChildren(notice('还没有公开文章，欢迎过些时候再来看看。'));
-      }
+      showEntries(articles, count, results);
     } catch (error) {
       if (!signal.aborted) results.replaceChildren(notice(errorText(error, '无法载入文章'), 'error', load));
     } finally {
@@ -187,6 +260,64 @@ async function home(signal) {
     }
   }
   await load();
+}
+
+function readingTime(text) {
+  const han = text.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const words = text.replace(/\p{Script=Han}/gu, ' ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+  return `约 ${Math.max(1, Math.ceil(han / 300 + words / 200))} 分钟读完`;
+}
+
+function articleTools(id) {
+  const tools = element('div', 'article-tools');
+  const fallback = element('input');
+  fallback.hidden = true;
+  fallback.readOnly = true;
+  fallback.setAttribute('aria-label', '请手动复制文章链接');
+  fallback.value = new URL(articlePath(id), location.href).href;
+  let timer;
+  const copy = action('复制链接', async () => {
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(fallback.value);
+      fallback.hidden = true;
+      copy.textContent = '已复制';
+      timer = setTimeout(() => { copy.textContent = '复制链接'; }, 2000);
+    } catch {
+      copy.textContent = '请手动复制';
+      fallback.hidden = false;
+      fallback.focus();
+      fallback.select();
+    }
+  });
+  copy.className = 'text-action copy-link';
+  copy.setAttribute('aria-live', 'polite');
+  tools.append(anchor('← 返回文章列表', `${siteHome}#articles`, 'back-link'), copy, fallback);
+  return tools;
+}
+
+function appendContents(page, prose) {
+  const headings = [...prose.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(heading => heading.textContent.trim());
+  if (!headings.length) return;
+  const contents = element('details', 'article-toc');
+  contents.open = headings.length <= 8;
+  const nav = element('nav');
+  nav.setAttribute('aria-label', '文章目录');
+  const levels = [];
+  for (const [index, heading] of headings.entries()) {
+    heading.id = `section-${index + 1}`;
+    heading.tabIndex = -1;
+    const level = Number(heading.tagName[1]);
+    while (levels.length && levels.at(-1).level >= level) levels.pop();
+    const parent = levels.at(-1)?.item ?? nav;
+    if (parent.lastElementChild?.tagName !== 'OL') parent.append(element('ol'));
+    const item = element('li');
+    item.append(anchor(heading.textContent.trim(), `#${heading.id}`));
+    parent.lastElementChild.append(item);
+    levels.push({ level, item });
+  }
+  contents.append(element('summary', '', '文章目录'), nav);
+  page.append(contents);
 }
 
 async function reading(id, signal) {
@@ -198,12 +329,14 @@ async function reading(id, signal) {
     const page = element('article', 'reading-page');
     const head = element('header', 'article-head');
     const meta = element('div', 'article-meta');
-    meta.append(publishedTime(article.publishedAt));
-    head.append(element('p', 'eyebrow', '02 / THE ARTICLE'), element('h1', '', article.title), meta);
-    if (article.summary) head.append(element('p', '', article.summary));
     const prose = element('div', 'prose');
     renderSanitizedMarkdown(prose, article.html);
-    page.append(anchor('← 返回文章列表', `${siteHome}#articles`, 'back-link'), head, prose);
+    meta.append(publishedTime(article.publishedAt), ' · ', readingTime(prose.textContent));
+    head.append(element('p', 'eyebrow', '02 / THE ARTICLE'), element('h1', '', article.title), meta);
+    if (article.summary) head.append(element('p', '', article.summary));
+    page.append(articleTools(article.id), head);
+    appendContents(page, prose);
+    page.append(prose);
     main.replaceChildren(page);
   } catch (error) {
     if (signal.aborted) return;
