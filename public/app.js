@@ -231,6 +231,101 @@ function field(label, input, hint) {
   return wrapper;
 }
 
+function markdownGuide() {
+  const guide = element('details', 'markdown-guide');
+  const examples = element('dl', 'markdown-examples');
+  for (const [label, source] of [
+    ['小标题', '## 小标题'], ['粗体', '**重点**'], ['斜体', '*强调*'],
+    ['引用', '> 引用文字'], ['列表', '- 第一项'], ['编号列表', '1. 第一项'],
+    ['链接', '[链接文字](https://example.com)'],
+    ['图片', '![图片说明](https://example.com/photo.png)'],
+    ['行内代码', '`npm start`'],
+    ['代码块', '```js\nconsole.log("hello");\n```'],
+  ]) {
+    const row = element('div');
+    const sample = element('dd');
+    sample.append(element('code', '', source));
+    row.append(element('dt', '', label), sample);
+    examples.append(row);
+  }
+  guide.append(element('summary', '', 'Markdown 语法提示'), examples,
+    element('p', 'markdown-guide-note', '段落之间留一个空行。图片也可以从下方的附件库插入。'));
+  return guide;
+}
+
+function liveMarkdownPreview(input, signal, handleFailure) {
+  const panel = element('section', 'editor-preview');
+  const header = element('header', 'editor-preview-head');
+  const heading = element('h3', '', '实时预览');
+  const state = element('span', 'editor-preview-state', '随正文更新');
+  const feedback = element('div', 'editor-preview-feedback');
+  const result = element('div', 'prose');
+  heading.id = 'preview-heading';
+  panel.id = 'markdown-preview';
+  panel.setAttribute('aria-labelledby', heading.id);
+  header.append(heading, state);
+  panel.append(header, feedback, result);
+
+  let timer;
+  let pending;
+  let composing = false;
+  function cancel() {
+    clearTimeout(timer);
+    pending?.abort();
+    pending = undefined;
+  }
+  function schedule(immediate = false) {
+    cancel();
+    if (signal.aborted || composing || !panel.isConnected) return;
+    const body = input.value;
+    feedback.replaceChildren();
+    if (!body.trim()) {
+      result.replaceChildren(notice('输入 Markdown 后，排版会自动显示在这里。'));
+      result.setAttribute('aria-busy', 'false');
+      state.textContent = '随正文更新';
+      return;
+    }
+    result.setAttribute('aria-busy', 'true');
+    state.textContent = '正在更新…';
+    timer = setTimeout(async () => {
+      const request = new AbortController();
+      pending = request;
+      const current = () => !signal.aborted && pending === request && panel.isConnected;
+      try {
+        const { html } = await api('/api/admin/preview', request.signal, 'POST', { body });
+        if (!current()) return;
+        if (html?.trim()) renderSanitizedMarkdown(result, html);
+        else result.replaceChildren(notice('正文暂无可预览的内容。'));
+        state.textContent = '随正文更新';
+      } catch (error) {
+        if (!current()) return;
+        state.textContent = '预览未更新';
+        handleFailure(feedback, error, '无法更新预览', () => schedule(true));
+      } finally {
+        if (pending === request) {
+          pending = undefined;
+          result.setAttribute('aria-busy', 'false');
+        }
+      }
+    }, immediate ? 0 : 280);
+  }
+  input.addEventListener('compositionstart', () => {
+    composing = true;
+    cancel();
+    result.setAttribute('aria-busy', 'false');
+    state.textContent = '等待输入完成';
+  }, { signal });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    schedule();
+  }, { signal });
+  input.addEventListener('input', (event) => {
+    if (!event.isComposing) schedule();
+  }, { signal });
+  signal.addEventListener('abort', cancel, { once: true });
+  return { panel, schedule };
+}
+
 async function admin(signal) {
   title('写作后台');
   const page = element('section', 'admin-page');
@@ -266,7 +361,7 @@ function login(page, signal, note) {
   password.required = true;
   const submit = element('button', 'button button--primary', '登录');
   submit.type = 'submit';
-  form.append(panelHeading('03 / THE STUDIO', '写作后台', '登录后可以编辑草稿、预览 Markdown 和发布文章。'), messages, username, field('后台密码', password), submit);
+  form.append(panelHeading('03 / THE STUDIO', '写作后台', '登录后可以编辑草稿、实时预览 Markdown 和发布文章。'), messages, username, field('后台密码', password), submit);
   page.replaceChildren(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -576,10 +671,10 @@ async function dashboard(page, signal) {
   let articles = [];
   let saving = false;
   let listVersion = 0;
-  let attachmentController;
+  let editorController;
 
   function expired() {
-    attachmentController?.abort();
+    editorController?.abort();
     login(page, signal, notice('登录已过期，请重新登录。', 'error'));
   }
 
@@ -600,7 +695,7 @@ async function dashboard(page, signal) {
     try {
       await api('/api/admin/logout', signal, 'POST', {});
       if (!signal.aborted) {
-        attachmentController?.abort();
+        editorController?.abort();
         login(page, signal, notice('已退出登录。', 'good'));
       }
     } catch (error) {
@@ -645,7 +740,7 @@ async function dashboard(page, signal) {
   }
 
   async function openArticle(id) {
-    attachmentController?.abort();
+    editorController?.abort();
     const version = ++selectedVersion;
     selectedId = id;
     hasChanges = () => false;
@@ -662,9 +757,9 @@ async function dashboard(page, signal) {
   }
 
   function displayEditor(record, freshFocus = false) {
-    attachmentController?.abort();
+    editorController?.abort();
     const controller = new AbortController();
-    attachmentController = controller;
+    editorController = controller;
     signal.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
     selectedVersion++;
     let saved = record;
@@ -696,15 +791,9 @@ async function dashboard(page, signal) {
     bodyInput.maxLength = 50000;
     bodyInput.value = saved?.body ?? '';
     const controls = element('div', 'editor-actions');
-    const previewPanel = element('section', 'editor-preview');
-    const previewHeading = element('h3', '', 'Markdown 预览');
-    const previewResult = element('div', 'prose');
-    previewHeading.id = 'preview-heading';
-    previewPanel.id = 'markdown-preview';
-    previewPanel.setAttribute('aria-labelledby', previewHeading.id);
-    previewPanel.hidden = true;
-    previewPanel.append(previewHeading, previewResult);
-    let busy = false;
+    const preview = liveMarkdownPreview(bodyInput, controller.signal, handleFailure);
+    const writing = element('div', 'editor-writing');
+    writing.append(field('正文（Markdown）', bodyInput, '保留 Markdown 原文，输入后自动更新预览。'), preview.panel);
     function content() { return { title: titleInput.value, summary: summaryInput.value, body: bodyInput.value }; }
     hasChanges = () => {
       const fields = content();
@@ -714,12 +803,8 @@ async function dashboard(page, signal) {
       draft.textContent = saved?.status === 'published' ? '转为草稿' : '保存草稿';
       publish.textContent = saved?.status === 'published' ? '保存并更新' : '发布文章';
     }
-    function setBusy(value) {
-      busy = value;
-      for (const button of [draft, publish, preview]) button.disabled = value;
-    }
     async function save(status) {
-      if (busy || saving || !form.reportValidity()) return;
+      if (saving || !form.reportValidity()) return;
       if (status === 'published' && !bodyInput.value.trim()) {
         formMessages.replaceChildren(notice('发布前，请填写正文。', 'error'));
         bodyInput.focus();
@@ -729,7 +814,7 @@ async function dashboard(page, signal) {
       const fields = content();
       saving = true;
       logout.disabled = true;
-      setBusy(true);
+      draft.disabled = publish.disabled = true;
       for (const input of [titleInput, summaryInput, bodyInput]) input.readOnly = true;
       formMessages.replaceChildren(notice('正在保存…'));
       try {
@@ -740,7 +825,10 @@ async function dashboard(page, signal) {
         selectedId = String(saved.id);
         titleInput.value = saved.title;
         summaryInput.value = saved.summary;
-        bodyInput.value = saved.body;
+        if (bodyInput.value !== saved.body) {
+          bodyInput.value = saved.body;
+          preview.schedule(true);
+        }
         head.querySelector('h2').textContent = '编辑文章';
         updateButtons();
         showSavedState();
@@ -751,50 +839,27 @@ async function dashboard(page, signal) {
       } finally {
         saving = false;
         logout.disabled = false;
-        setBusy(false);
+        draft.disabled = publish.disabled = false;
         for (const input of [titleInput, summaryInput, bodyInput]) input.readOnly = false;
       }
     }
     const draft = action('保存草稿', () => void save('draft'));
     const publish = action('发布文章', () => void save('published'), true);
-    const preview = action('预览 Markdown', async () => {
-      if (busy) return;
-      setBusy(true);
-      const body = bodyInput.value;
-      previewPanel.hidden = false;
-      preview.setAttribute('aria-expanded', 'true');
-      previewResult.replaceChildren(notice('正在生成预览…'));
-      try {
-        const { html } = await api('/api/admin/preview', signal, 'POST', { body });
-        if (signal.aborted || !previewPanel.isConnected) return;
-        if (body !== bodyInput.value) previewResult.replaceChildren(notice('正文已有修改，请重新预览。'));
-        else if (!html?.trim()) previewResult.replaceChildren(notice('正文暂无可预览的内容。'));
-        else renderSanitizedMarkdown(previewResult, html);
-      } catch (error) {
-        handleFailure(previewResult, error, '无法生成预览');
-      } finally {
-        setBusy(false);
-      }
-    });
-    preview.setAttribute('aria-controls', previewPanel.id);
-    preview.setAttribute('aria-expanded', 'false');
-    bodyInput.addEventListener('input', () => {
-      if (!previewPanel.hidden) previewResult.replaceChildren(notice('正文已有修改，请重新预览。'));
-    });
     form.addEventListener('submit', (event) => { event.preventDefault(); });
-    controls.append(draft, publish, preview);
+    controls.append(draft, publish);
     updateButtons();
     form.append(
       field('标题（必填）', titleInput), field('摘要', summaryInput, '用于首页文章卡片。'),
-      field('正文（Markdown）', bodyInput, '支持标题、引用、列表和代码块。'),
+      markdownGuide(), writing,
       attachmentLibrary(bodyInput, controller.signal, handleFailure),
-      controls, formMessages, previewPanel,
+      controls, formMessages,
     );
     editor.replaceChildren(head, form);
+    preview.schedule(true);
     if (freshFocus) titleInput.focus();
   }
 
-  top.append(panelHeading('03 / THE STUDIO', '写作后台', '编辑 Markdown，预览排版，再发布到纸间。'), logout);
+  top.append(panelHeading('03 / THE STUDIO', '写作后台', '边写 Markdown，边看排版，再发布到纸间。'), logout);
   sidebarHead.append(element('h2', '', '文章'), action('新建', () => {
     if (!saving && confirmLeaving()) {
       displayEditor(null, true);
