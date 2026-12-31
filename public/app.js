@@ -393,7 +393,8 @@ async function renderRoute(moveFocus = false) {
     if (!signal.aborted) focusLocation(moveFocus);
     return;
   }
-  if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
+  const studio = path === '/admin' || path === '/admin/cos';
+  if (studio) adminNav.setAttribute('aria-current', 'page');
   else adminNav.removeAttribute('aria-current');
   if (path === '/') {
     const ready = home(signal);
@@ -401,7 +402,7 @@ async function renderRoute(moveFocus = false) {
     await ready;
     return;
   }
-  if (path === '/admin') await admin(signal);
+  if (studio) await admin(signal);
   else {
     const match = /^\/articles\/([^/]+)$/.exec(path);
     let id;
@@ -421,7 +422,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.search) return;
   const path = routePath(url.pathname);
-  if (path !== '/' && path !== '/admin' && !/^\/articles\/[^/]+$/.test(path)) return;
+  if (path !== '/' && path !== '/admin' && path !== '/admin/cos' && !/^\/articles\/[^/]+$/.test(path)) return;
   if (path === routePath(location.pathname)) return;
   event.preventDefault();
   if (!confirmLeaving()) return;
