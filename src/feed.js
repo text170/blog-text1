@@ -14,16 +14,17 @@ function buildFeed(articles, baseUrl, { staticPages = false } = {}) {
   const home = xml(site.origin + site.pathname);
   const self = `${home}feed.xml`;
   const recent = articles
-    .filter(({ status }) => status === undefined || status === "published")
+    .filter(({ status = "published", visibility = "public" }) => status === "published" && visibility === "public")
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
     .slice(0, 30);
   // Both publishing paths use canonical UTC dates. Keep an empty feed cacheable.
   const updated = recent.map((article) => article.updatedAt).sort().at(-1) ?? new Date(0).toISOString();
-  const entries = recent.map(({ id, title, summary, publishedAt, updatedAt }) => {
+  const entries = recent.map(({ id, title, summary, publishedAt, updatedAt, author = "admin" }) => {
     const url = `${home}articles/${xml(encodeURIComponent(id))}${staticPages ? "/" : ""}`;
     return `  <entry>
     <id>${url}</id>
     <title>${xml(title)}</title>
+    <author><name>${xml(author)}</name></author>
     <link rel="alternate" href="${url}"/>
     <published>${xml(publishedAt)}</published>
     <updated>${xml(updatedAt)}</updated>

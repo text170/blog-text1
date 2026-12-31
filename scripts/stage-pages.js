@@ -45,7 +45,12 @@ async function stagePages(id, { env = process.env, contentDir = snapshotDirector
   const { keys } = renderArticle(article);
   const media = new Map();
   if (keys.size) {
-    const attachments = createAttachmentStore(env);
+    // Keep the owner's storage identifier local. Only the byline is staged.
+    const owner = source.authorId ?? "admin";
+    if (article.author === "admin" ? owner !== "admin" : !isArticleId(owner)) {
+      throw new Error(`Missing or invalid local attachment owner: ${id}`);
+    }
+    const attachments = createAttachmentStore(env, owner);
     for (const key of keys) {
       const stored = await attachments.read(key);
       if (!stored || stored.attachment?.key !== key || !Buffer.isBuffer(stored.body)) {

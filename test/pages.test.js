@@ -32,7 +32,10 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(items[index].includes(`href="articles/${id}/"`));
     assert.ok(items[index].includes(title));
     assert.ok(items[index].includes(`datetime="${publishedAt}"`));
+    assert.ok(items[index].includes("作者 admin"));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
+    assert.equal(staticData(page).article.author, "admin");
+    assert.ok(page.split('<template id="static-blog">')[0].includes("作者 admin"));
     const link = article => article && { id: article.id, title: article.title };
     const { adjacent } = staticData(page);
     assert.deepEqual(adjacent.older, link(expected[index + 1]));
@@ -116,7 +119,8 @@ test("stage selects one published article and Pages deploys only its rendered at
   assert.deepEqual(await stagePages(article.id, { env, contentDir }), { id: article.id, attachments: [image.key, pdf.key] });
   assert.deepEqual(await fs.readdir(path.join(contentDir, "articles")), [`${article.id}.json`]);
   const staged = JSON.parse(await fs.readFile(path.join(contentDir, "articles", `${article.id}.json`), "utf8"));
-  assert.deepEqual(Object.keys(staged).sort(), ["body", "id", "publishedAt", "status", "summary", "title", "updatedAt"]);
+  assert.deepEqual(Object.keys(staged).sort(), ["author", "body", "id", "publishedAt", "status", "summary", "title", "updatedAt"]);
+  assert.equal(staged.author, "admin");
   assert.equal(staged.body, article.body);
   assert.deepEqual((await fs.readdir(path.join(contentDir, "media"))).sort(), [image.key, pdf.key].sort());
   await stagePages(article.id, { env, contentDir }); // Existing identical attachments can be shared/reused.
@@ -143,8 +147,39 @@ test("stage selects one published article and Pages deploys only its rendered at
   assert.ok(fallback.includes(`href="../../media/${pdf.key}"`));
   assert.ok(!fallback.includes(`src="/media/`));
   assert.ok(!fallback.includes(`href="/media/`));
-  assert.deepEqual(Object.keys(data).sort(), ["id", "publishedAt", "summary", "title", "updatedAt"]);
+  assert.deepEqual(Object.keys(data).sort(), ["author", "id", "publishedAt", "summary", "title", "updatedAt"]);
   assert.ok(!page.includes("runtime-private-"));
+});
+
+test("Pages publishes the member byline and only the author's own attachments", async (t) => {
+  const { env, contentDir, out, store } = await fixture(t);
+  const authorId = "1ce4aae4-f639-4049-9509-4442166006a7";
+  const author = "读者甲";
+  const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+  const info = { name: "notes.pdf", extension: "pdf", type: "application/pdf", size: pdf.length };
+  const adminFile = await createAttachmentStore(env).save(info, pdf);
+  const ownFile = await createAttachmentStore(env, authorId).save(info, pdf);
+  const article = { ...articlesByStatus("published"), author, authorId };
+  await store.save({ ...article, body: `[PDF](/media/${adminFile.key})` });
+  await assert.rejects(stagePages(article.id, { env, contentDir }), /Missing or invalid local attachment/);
+  await store.save({ ...article, body: `[PDF](/media/${ownFile.key})` });
+  await stagePages(article.id, { env, contentDir });
+  const staged = await fs.readFile(path.join(contentDir, "articles", article.id + ".json"), "utf8");
+  assert.equal(JSON.parse(staged).author, author);
+  await exportPages(out, { contentDir });
+  const home = await fs.readFile(path.join(out, "index.html"), "utf8");
+  const page = await fs.readFile(path.join(out, "articles", article.id, "index.html"), "utf8");
+  const feed = await fs.readFile(path.join(out, "feed.xml"), "utf8");
+  assert.deepEqual(await fs.readdir(path.join(out, "media")), [ownFile.key]);
+  assert.equal(staticData(home).articles.find(({ id }) => id === article.id).author, author);
+  assert.equal(staticData(page).article.author, author);
+  for (const html of [home, page]) {
+    assert.ok(html.split('<template id="static-blog">')[0].includes("作者 " + author));
+  }
+  assert.ok(feed.includes(`<author><name>${author}</name></author>`));
+  for (const text of [staged, home, page, feed]) {
+    assert.ok(!text.includes(authorId) && !text.includes("authorId"));
+  }
 });
 
 test("stage rejects drafts, missing attachments, and remote storage before writing a snapshot", async (t) => {
@@ -174,6 +209,10 @@ test("Pages honors draft overrides and rejects malformed snapshots or missing ve
   assert.ok(!staticData(await fs.readFile(path.join(out, "index.html"), "utf8")).articles.some(({ id }) => id === demo.id));
   await fs.writeFile(file, JSON.stringify({ ...demo, id: articlesByStatus("draft").id }));
   await assert.rejects(exportPages(out, { contentDir }), /Invalid Pages article/);
+  for (const author of [null, "admin ", "ＡＤＭＩＮ", "<script>"]) {
+    await fs.writeFile(file, JSON.stringify({ ...demo, author }));
+    await assert.rejects(exportPages(out, { contentDir }), /Invalid Pages article/);
+  }
   await fs.writeFile(file, JSON.stringify({ ...demo, body: `[Missing](/media/${missingKey})` }));
   await fs.mkdir(path.join(contentDir, "media"));
   await assert.rejects(exportPages(out, { contentDir }), /Missing or non-regular Pages attachment/);

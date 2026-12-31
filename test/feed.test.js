@@ -26,7 +26,22 @@ test("Atom links to the dynamic article and safely includes only public text", (
   assert.ok(feed.includes("<title>雨后 &lt;&amp;&gt; &quot;树&quot;🌱</title>"));
   assert.ok(feed.includes("<summary>一\t二\n&lt;/summary&gt;&lt;script&gt;&apos;三&apos;&lt;/script&gt;</summary>"));
   assert.ok(feed.includes(`<published>${article.publishedAt}</published>`));
+  assert.ok(feed.includes("<author><name>admin</name></author>"));
   assert.ok(!feed.includes("private body"));
+});
+
+test("Atom gives each public entry its own author without exposing account IDs or restricted posts", () => {
+  const feed = buildFeed([
+    { ...article, author: "读者甲", authorId: "private-account-id" },
+    { ...article, id: "second", author: "A<&B>" },
+    { ...article, visibility: "friends", author: "hidden-friends" },
+    { ...article, visibility: "private", author: "hidden-private" },
+  ], site);
+  const entries = feed.split("<entry>").slice(1);
+  assert.equal(entries.length, 2);
+  assert.ok(entries[0].includes("<author><name>读者甲</name></author>"));
+  assert.ok(entries[1].includes("<author><name>A&lt;&amp;B&gt;</name></author>"));
+  assert.doesNotMatch(feed, /private-account-id|hidden-/);
 });
 
 test("Pages preserves the repository subpath for home, feed and directory links", () => {

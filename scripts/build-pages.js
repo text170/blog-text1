@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const demoArticles = require("../src/demo-articles");
 const { renderMarkdown, publicArticle } = require("../src/server");
+const { normalizeUsername } = require("../src/accounts");
 const { moods } = require("../src/moods");
 const { attachmentKey } = require("../src/attachments");
 const { buildFeed } = require("../src/feed");
@@ -34,8 +35,9 @@ function validateArticle(source, expectedId) {
   if (!source || typeof source !== "object" || Array.isArray(source)) {
     throw new Error(`Invalid Pages article: ${expectedId}`);
   }
-  const { id, title, summary, body, status, publishedAt, updatedAt } = source;
+  const { id, title, summary, body, status, publishedAt, updatedAt, author = "admin" } = source;
   if (!isArticleId(id) || id !== expectedId
+    || typeof author !== "string" || normalizeUsername(author) !== author
     || (source.visibility !== undefined && source.visibility !== "public")
     || (source.mood !== undefined && source.mood !== "" && !moods.includes(source.mood))
     || typeof title !== "string" || !title.trim() || title.length > 120
@@ -47,7 +49,7 @@ function validateArticle(source, expectedId) {
     || (status === "draft" && publishedAt !== null && !isCanonicalDate(publishedAt))) {
     throw new Error(`Invalid Pages article: ${expectedId}`);
   }
-  return { id, title, summary, body, status, publishedAt, updatedAt, ...(source.mood ? { mood: source.mood } : {}) };
+  return { id, author, title, summary, body, status, publishedAt, updatedAt, ...(source.mood ? { mood: source.mood } : {}) };
 }
 
 function renderArticle(article) {
@@ -87,15 +89,16 @@ async function collectArticles(contentDir) {
 
 const dates = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeZone: "Asia/Shanghai" });
 
-function publishedTime(iso, className) {
-  return `<time class="${className}" datetime="${iso}">${dates.format(new Date(iso))}</time>`;
+function byline({ author, publishedAt }, className) {
+  const date = dates.format(new Date(publishedAt));
+  return `<div class="${className}"><time datetime="${publishedAt}">${date}</time> <span class="article-author">作者 ${escapeHtml(author)}</span></div>`;
 }
 
 function staticArchive(articles) {
-  const items = articles.map(({ id, title, summary, publishedAt }) => `
-    <li class="entry"><a href="articles/${id}/">
-      ${publishedTime(publishedAt, "entry-meta")}
-      <div class="entry-copy"><h3>${escapeHtml(title)}</h3>${summary ? `<p>${escapeHtml(summary)}</p>` : ""}</div>
+  const items = articles.map(article => `
+    <li class="entry"><a href="articles/${article.id}/">
+      ${byline(article, "entry-meta")}
+      <div class="entry-copy"><h3>${escapeHtml(article.title)}</h3>${article.summary ? `<p>${escapeHtml(article.summary)}</p>` : ""}</div>
     </a></li>`);
   return `<section class="archive" id="articles">
     <div class="section-head"><div class="archive-heading"><h1>最新文章</h1></div></div>
@@ -110,7 +113,7 @@ function staticPage(template, data, base) {
   const fallback = data.article
     ? `<article class="reading-page">
         <a class="back-link" href="../../#articles">← 返回文章列表</a>
-        <header class="article-head">${publishedTime(data.article.publishedAt, "article-meta")}<h1>${escapeHtml(data.article.title)}</h1></header>
+        <header class="article-head">${byline(data.article, "article-meta")}<h1>${escapeHtml(data.article.title)}</h1></header>
         <div class="prose">${data.article.html}</div>
       </article>`
     : staticArchive(data.articles);
