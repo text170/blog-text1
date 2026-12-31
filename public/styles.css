@@ -286,9 +286,11 @@ a, button { transition: color .2s, border-color .2s, background-color .2s; }
   .admin-list { max-height: 220px; overflow-y: auto; padding: 4px; margin-inline: -4px; }
 }
 @media (max-width: 470px) {
-  .archive-search { order: -1; }
-  .bookmark-filter { order: 1; padding-inline: 9px; }
-  .reset-filter { order: 2; margin-left: auto; }
+  .archive-filters { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+  .archive-search { grid-area: 1/1; }
+  .year-picker { grid-area: 1/2; }
+  .bookmark-filter { justify-self: start; min-height: 34px; padding-inline: 10px; }
+  .reset-filter { justify-self: end; }
   .article-tools { align-items: flex-start; flex-direction: column; }
   .reader-actions { justify-content: space-between; width: 100%; }
   .reader-actions .text-action { padding: 0; }
@@ -299,7 +301,6 @@ a, button { transition: color .2s, border-color .2s, background-color .2s; }
   .year-picker select { padding-left: 8px; padding-right: 25px; }
   .year-picker svg { right: 6px; }
   .archive-search { padding-inline: 8px; gap: 5px; }
-  .archive-search { flex-basis: calc(100% - 110px); }
 }
 @media (max-width: 327px) {
   .masthead { column-gap: 4px; }
