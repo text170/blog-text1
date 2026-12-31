@@ -29,7 +29,8 @@ async function exportPages(directory) {
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   if (articles.some(({ id }) => !uuid.test(id))) throw new Error("Published article must have a UUID");
   await fs.mkdir(directory, { recursive: true });
-  for (const name of ["styles.css", "app.js"]) {
+  await fs.mkdir(path.join(directory, "fonts"), { recursive: true });
+  for (const name of ["styles.css", "app.js", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt"]) {
     await fs.copyFile(path.join(assets, name), path.join(directory, name));
   }
   await fs.writeFile(path.join(directory, ".nojekyll"), "");

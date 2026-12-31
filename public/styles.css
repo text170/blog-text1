@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "HuWenMingChaoTi";
+  src: url("./fonts/HuWenMingChaoTi.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --paper: #f4ecdb;
@@ -9,18 +17,17 @@
   --plum: #685367;
   --song: "SimSun", "宋体", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Droid Sans Fallback", serif;
   --kai: "KaiTi", "楷体", "Kaiti SC", "STKaiti", "AR PL UKai CN", "LXGW WenKai", "霞鹜文楷", var(--song);
-  --press: "LXGW WenKai", "霞鹜文楷", "LXGW WenKai TC", "霞鶩文楷", var(--kai);
+  --press: "HuWenMingChaoTi", Georgia, var(--song);
   --sans: system-ui, "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --serif: Georgia, var(--press);
-  --reading: Georgia, var(--song);
+  --serif: var(--press);
+  --reading: var(--serif);
   --flecks: radial-gradient(circle at 25% 33%, #53391e16 .5px, transparent 1px) 0 0 / 7px 11px, radial-gradient(circle at 73% 60%, #6b4d2b10 .5px, transparent 1px) 2px 4px / 13px 17px;
 }
 :root[data-reading-font="song"] { --serif: Georgia, var(--song); --reading: var(--serif); }
 :root[data-reading-font="kai"] { --serif: Georgia, var(--kai); --reading: var(--serif); }
-:root[data-reading-font="press"] { --reading: var(--serif); }
 *, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; min-width: 280px; background: var(--flecks), var(--paper); color: var(--ink); font-family: var(--sans); line-height: 1.65; }
+body { margin: 0; min-width: 280px; background: var(--flecks), var(--paper); color: var(--ink); font-family: var(--reading); line-height: 1.65; }
 a { color: inherit; text-underline-offset: .2em; }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }

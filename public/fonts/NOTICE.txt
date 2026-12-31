@@ -1,0 +1,12 @@
+汇文明朝体 / Huiwen-mincho
+Version 1.00 · 2021-01-14 · 特里王（Take）
+
+Copyright designation in the original font: Public Domain.
+
+Original announcement: https://zhuanlan.zhihu.com/p/344103391
+Unmodified source font: Huiwen-mincho.otf, as distributed in @fontpkg/huiwen-mincho 1.0.0.
+Source archive: https://registry.npmjs.org/@fontpkg/huiwen-mincho/-/huiwen-mincho-1.0.0.tgz
+Source OTF SHA-256: 1ea5d0450c0d034c3e4077f2b533d74fbd1bf1f14d938477389338e64d3d8d9c
+
+HuWenMingChaoTi.woff2 is a WOFF2 conversion of the original OpenType file.
+No glyphs were removed; HuWenMingChaoTi is the website CSS family alias.
