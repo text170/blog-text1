@@ -1,9 +1,29 @@
 export function mountStudio(signal, ui) {
   const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged } = ui;
+  const css = element('link');
+  css.rel = 'stylesheet';
+  css.href = '/studio.css';
+  document.head.append(css);
+  signal.addEventListener('abort', () => css.remove(), { once: true });
 
-  function panelHeading(eyebrow, heading, description, level = 1) {
+  function icon(path) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'studio-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const line = document.createElementNS(ns, 'path');
+    line.setAttribute('d', path);
+    svg.append(line);
+    return svg;
+  }
+  const chevron = 'M6 9l6 6 6-6';
+
+  function panelHeading(eyebrow, heading, description) {
     const panel = element('div', 'panel-heading');
-    panel.append(element('p', 'eyebrow', eyebrow), element(`h${level}`, '', heading));
+    panel.append(element('p', 'eyebrow', eyebrow), element('h1', '', heading));
     if (description) panel.append(element('p', '', description));
     return panel;
   }
@@ -20,8 +40,10 @@ export function mountStudio(signal, ui) {
     return wrapper;
   }
 
-  function sourceWriter(source) {
+  function sourceWriter(source, onChange) {
     const input = element('textarea', 'markdown-input');
+    input.id = 'article-source';
+    input.addEventListener('input', onChange);
     input.rows = 12;
     input.maxLength = 50000;
     input.value = source;
@@ -32,6 +54,7 @@ export function mountStudio(signal, ui) {
       insertAttachment(_asset, markdown) {
         if (input.readOnly || input.value.length - (input.selectionEnd - input.selectionStart) + markdown.length > input.maxLength) return false;
         input.setRangeText(markdown, input.selectionStart, input.selectionEnd, 'end');
+        onChange();
         input.focus();
         return true;
       },
@@ -39,7 +62,7 @@ export function mountStudio(signal, ui) {
   }
 
   async function admin(signal) {
-    const page = element('section', 'admin-page');
+    const page = element('section', 'admin-page studio');
     page.append(notice('正在检查登录状态…'));
     main.replaceChildren(page);
     try {
@@ -70,10 +93,23 @@ export function mountStudio(signal, ui) {
     password.autocomplete = 'current-password';
     password.maxLength = 1024;
     password.required = true;
+    const passwordField = element('div', 'field studio-password');
+    const label = element('label', '', '后台密码');
+    label.htmlFor = password.id;
+    const reveal = action('', () => {
+      password.type = password.type === 'password' ? 'text' : 'password';
+      reveal.setAttribute('aria-pressed', String(password.type === 'text'));
+      reveal.title = password.type === 'text' ? '隐藏密码' : '显示密码';
+    });
+    reveal.title = '显示密码';
+    reveal.setAttribute('aria-label', '显示密码');
+    reveal.setAttribute('aria-pressed', 'false');
+    reveal.append(icon('M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'));
+    passwordField.append(label, password, reveal);
     const submit = element('button', 'button button--primary', '登录');
     submit.type = 'submit';
-    const heading = panelHeading('03 / THE STUDIO', '写作后台', '登录后可以直接排版、保存草稿和发布文章。');
-    form.append(heading, messages, username, field('后台密码', password), submit);
+    const heading = panelHeading('WRITING STUDIO', '写作后台', '登录后可以直接排版、保存草稿和发布文章。');
+    form.append(heading, messages, username, passwordField, submit);
     page.replaceChildren(form);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -349,7 +385,10 @@ export function mountStudio(signal, ui) {
       element('p', 'attachment-hint', '可选择多个 JPG、JPEG、PNG、WebP、GIF、PDF、ZIP 文件，每个上传文件最多 10 MiB；ZIP 打包最多 20 个附件、总计 50 MiB。'),
       toolbar, optimizeLabel, stats, messages, results,
     );
-    panel.append(element('summary', '', '附件库 · 上传与复用'), content);
+    const summary = element('summary', '', '附件库');
+    summary.prepend(icon('M20 11l-8 8a6 6 0 0 1-8.5-8.5L11 3a4 4 0 0 1 5.7 5.7l-7.6 7.6a2 2 0 0 1-2.8-2.8L14 6'));
+    summary.append(element('span', '', '上传与复用'), icon(chevron));
+    panel.append(summary, content);
     panel.addEventListener('toggle', () => {
       if (panel.open && !loaded) void refreshList();
     });
@@ -367,6 +406,18 @@ export function mountStudio(signal, ui) {
     const sidebar = element('section', 'admin-sidebar');
     const sidebarHead = element('div', 'admin-sidebar-head');
     const entries = element('div');
+    entries.id = 'studio-articles';
+    const count = element('span', 'studio-count');
+    const compact = matchMedia('(max-width: 800px)');
+    const toggle = action('文章', () => setListOpen(entries.hidden));
+    toggle.setAttribute('aria-controls', entries.id);
+    toggle.append(count, icon(chevron));
+    function setListOpen(open) {
+      toggle.setAttribute('aria-expanded', String(open));
+      entries.hidden = !open;
+    }
+    setListOpen(!compact.matches);
+    compact.addEventListener('change', () => setListOpen(!compact.matches), { signal });
     const editor = element('section', 'editor');
     let selectedId = null;
     let selectedVersion = 0;
@@ -409,6 +460,7 @@ export function mountStudio(signal, ui) {
     });
 
     function renderList() {
+      count.textContent = articles.length;
       if (!articles.length) {
         entries.replaceChildren(element('p', 'section-count', '还没有文章。'));
         return;
@@ -419,9 +471,14 @@ export function mountStudio(signal, ui) {
         const button = element('button', 'admin-item');
         button.type = 'button';
         if (String(article.id) === selectedId) button.setAttribute('aria-current', 'true');
-        button.append(element('span', '', article.title), badge(article.status));
+        const meta = element('span', 'studio-meta');
+        meta.append(badge(article.status), publishedTime(article.updatedAt));
+        button.append(element('span', '', article.title), meta);
         button.addEventListener('click', () => {
-          if (!saving && selectedId !== String(article.id) && confirmLeaving()) void openArticle(String(article.id));
+          if (saving || (selectedId !== String(article.id) && !confirmLeaving())) return;
+          if (compact.matches) setListOpen(false);
+          if (selectedId !== String(article.id)) void openArticle(String(article.id));
+          else editor.querySelector('h2')?.focus();
         });
         item.append(button);
         list.append(item);
@@ -467,29 +524,37 @@ export function mountStudio(signal, ui) {
       selectedVersion++;
       let saved = record;
       selectedId = saved ? String(saved.id) : null;
-      const head = panelHeading('THE WRITING DESK', saved ? '编辑文章' : '新建文章', null, 2);
-      head.querySelector('h2').tabIndex = -1;
-      const state = element('p');
+      const head = element('div', 'studio-head');
+      const heading = element('h2', '', saved ? '编辑文章' : '新建文章');
+      heading.tabIndex = -1;
+      const state = element('p', 'studio-state');
       function showSavedState() {
         state.replaceChildren(saved ? badge(saved.status) : '尚未保存');
         if (saved?.status === 'published') state.append(' · ', anchor('查看公开文章 ↗', articlePath(saved.id)));
       }
       showSavedState();
-      head.append(state);
+      head.append(heading, state);
       const form = element('form');
       const formMessages = element('div');
       const titleInput = element('input');
       titleInput.id = 'article-title';
       titleInput.required = true;
       titleInput.maxLength = 120;
+      titleInput.placeholder = '输入文章标题';
       titleInput.value = saved?.title ?? '';
       const summaryInput = element('textarea');
       summaryInput.id = 'article-summary';
       summaryInput.rows = 2;
       summaryInput.maxLength = 300;
+      summaryInput.placeholder = '添加摘要，显示在首页文章列表中（选填）';
       summaryInput.value = saved?.summary ?? '';
       const body = saved?.body ?? '';
-      const writer = writing?.createWritingEditor(body, { signal: controller.signal }) ?? sourceWriter(body);
+      function onChange() {
+        formMessages.querySelector('.notice--good')?.remove();
+      }
+      titleInput.addEventListener('input', onChange);
+      summaryInput.addEventListener('input', onChange);
+      const writer = writing?.createWritingEditor(body, { signal: controller.signal, onChange }) ?? sourceWriter(body, onChange);
       const controls = element('div', 'editor-actions');
       function content() { return { title: titleInput.value, summary: summaryInput.value, body: writer.value() }; }
       editing.hasChanges = () => {
@@ -524,7 +589,7 @@ export function mountStudio(signal, ui) {
           titleInput.value = saved.title;
           summaryInput.value = saved.summary;
           writer.setValue(saved.body);
-          head.querySelector('h2').textContent = '编辑文章';
+          heading.textContent = '编辑文章';
           updateButtons();
           showSavedState();
           formMessages.replaceChildren(notice(status === 'published' ? '文章已发布。' : '草稿已保存。', 'good'));
@@ -543,25 +608,33 @@ export function mountStudio(signal, ui) {
       const publish = action('发布文章', () => void save('published'), true);
       form.addEventListener('submit', (event) => { event.preventDefault(); });
       controls.append(draft, publish);
+      head.append(controls);
       updateButtons();
       form.append(
-        field('标题（必填）', titleInput), field('摘要', summaryInput, '用于首页文章卡片。'),
+        head, formMessages, field('标题（必填）', titleInput), field('摘要', summaryInput),
         writer.panel, attachmentLibrary(writer, controller.signal, handleFailure),
-        controls, formMessages,
       );
-      editor.replaceChildren(head, form);
+      editor.replaceChildren(form);
       if (freshFocus) titleInput.focus();
     }
 
     const actions = element('div', 'editor-actions');
-    actions.append(anchor('对象存储', '/storage', 'button'), logout);
-    top.append(panelHeading('03 / THE STUDIO', '写作后台', '直接在正文里排版，文章仍以 Markdown 保存。'), actions);
-    sidebarHead.append(element('h2', '', '文章'), action('新建', () => {
+    const storage = anchor('对象存储', '/storage', 'button');
+    storage.prepend(icon('M3 6a1 1 0 0 1 1-1h6l2 2h8a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18'));
+    logout.prepend(icon('M11 4H4v16h7M9 12h12m-4-4 4 4-4 4'));
+    actions.append(storage, logout);
+    top.append(panelHeading('WRITING STUDIO', '写作后台'), actions);
+    const listHeading = element('h2');
+    listHeading.append(toggle);
+    const create = action('新建', () => {
       if (!saving && confirmLeaving()) {
+        if (compact.matches) setListOpen(false);
         displayEditor(null, true);
         renderList();
       }
-    }));
+    });
+    create.prepend(icon('M12 5v14M5 12h14'));
+    sidebarHead.append(listHeading, create);
     sidebar.append(sidebarHead, entries);
     layout.append(sidebar, editor);
     page.replaceChildren(top, messages, layout);

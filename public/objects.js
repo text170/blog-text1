@@ -6,6 +6,33 @@ const size = n => n < 1024 ? n + ' B' : n < 1048576 ? +(n / 1024).toFixed(1) + '
 const downloadPath = key => endpoint + '/download?key=' + encodeURIComponent(key);
 const byName = new Intl.Collator('zh-CN', { numeric: true });
 
+const paths = {
+  upload: 'M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 5 5-5 5 5',
+  download: 'M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3M12 3v12m-5-5 5 5 5-5',
+  folder: 'M2 7V5a1 1 0 0 1 1-1h6l2.5 3H21a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7ZM2 10h20',
+  create: 'M2 7V5a1 1 0 0 1 1-1h6l2.5 3H21a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7ZM9 13.5h6M12 10.5v6',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
+  refresh: 'M20 9a8.5 8.5 0 0 0-15-2M20 4v5h-5M4 15a8.5 8.5 0 0 0 15 2M4 20v-5h5',
+  remove: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  exit: 'M10 4H4v16h6M9 12h12m-4-4 4 4-4 4',
+  archive: 'M2 4h20v5H2zM4 9v11h16V9M9 13h6',
+  file: 'M5 2h9l5 5v15H5zM14 2v6h5M8.5 12h7m-7 4h5',
+  image: 'M3 4h18v16H3zM3 17l5-5 4 4 5-6 4 5M11 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z',
+};
+
+function icon(name, width = 18) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', paths[name]);
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', width);
+  svg.setAttribute('height', width);
+  svg.setAttribute('class', 'obj-icon obj-' + name);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(path);
+  return svg;
+}
+
 export async function mountStorage(signal, ui) {
   const { main, adminNav, api, element, errorText, notice, renderRoute, sessionChanged } = ui;
   const css = element('link');
@@ -30,9 +57,8 @@ export async function mountStorage(signal, ui) {
     form.noValidate = true;
     form.innerHTML = `
       <div class="panel-heading">
-        <p class="eyebrow">04 / OBJECT STORAGE</p>
+        <p class="eyebrow">OBJECT STORAGE</p>
         <h1>对象存储</h1>
-        <span class="obj-stamp" aria-hidden="true">存 档</span>
         <p>每个账号都有独立的文件空间。</p>
       </div>
       <div class="obj-modes" role="group" aria-label="账号操作">
@@ -55,9 +81,10 @@ export async function mountStorage(signal, ui) {
         <input type="password" name="confirmation" autocomplete="new-password" disabled required>
       </label>
       <label class="obj-show"><input type="checkbox" name="reveal">显示密码</label>
-      <div class="obj-feedback" aria-live="polite"></div>
+      <div id="obj-feedback" class="obj-feedback" aria-live="polite"></div>
       <button type="submit" class="button button--primary"></button>`;
     const find = selector => form.querySelector(selector);
+    find('.panel-heading').prepend(icon('archive', 36));
     const modes = find('.obj-modes');
     modes.hidden = !registrationEnabled;
     find('.obj-closed').hidden = registrationEnabled;
@@ -73,12 +100,13 @@ export async function mountStorage(signal, ui) {
 
     function setMode(register) {
       if (registering === register || submit.disabled) return;
+      clearError();
       registering = register;
       signIn.setAttribute('aria-pressed', !register);
       signUp.setAttribute('aria-pressed', register);
       find('#username-help').textContent = register
         ? '3–24 个汉字、英文字母、数字、下划线或短横线，不区分大小写。'
-        : '管理员请使用 admin 和原写作后台密码。';
+        : '管理员可用 admin 和写作后台密码登录。';
       find('#password-help').hidden = !register;
       if (register) password.setAttribute('aria-describedby', 'password-help');
       else password.removeAttribute('aria-describedby');
@@ -91,13 +119,26 @@ export async function mountStorage(signal, ui) {
       messages.replaceChildren();
     }
 
+    function clearError() {
+      const field = find('[aria-invalid]');
+      if (!field) return;
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-errormessage');
+      messages.replaceChildren();
+    }
+
     function invalid(input, text) {
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-errormessage', 'obj-feedback');
       messages.replaceChildren(notice(text, 'error'));
       input.focus();
       input.select();
     }
 
     reveal.onchange = showPasswords;
+    form.addEventListener('input', event => {
+      if (event.target !== reveal) clearError();
+    });
     signIn.onclick = () => setMode(false);
     signUp.onclick = () => setMode(true);
     setMode(false);
@@ -107,6 +148,7 @@ export async function mountStorage(signal, ui) {
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (submit.disabled || signal.aborted) return;
+      clearError();
       const name = username.value.normalize('NFKC').trim().toLowerCase();
       if (!name) return invalid(username, '请填写用户名。');
       if (!password.value) return invalid(password, '请填写密码。');
@@ -119,7 +161,7 @@ export async function mountStorage(signal, ui) {
       }
       const verb = registering ? '注册' : '登录';
       const path = registering ? '/api/auth/register' : '/api/auth/login';
-      submit.disabled = true;
+      submit.disabled = signIn.disabled = signUp.disabled = true;
       messages.replaceChildren(notice('正在' + verb + '…'));
       try {
         const result = await api(path, signal, 'POST', { username: name, password: password.value });
@@ -132,7 +174,7 @@ export async function mountStorage(signal, ui) {
         if (signal.aborted) return;
         invalid(registering ? username : password, errorText(error, verb + '失败'));
       } finally {
-        submit.disabled = false;
+        submit.disabled = signIn.disabled = signUp.disabled = false;
       }
     });
   }
@@ -154,35 +196,43 @@ async function mountObjects(page, signal, ui, user, login) {
   // Static markup only. All object names and messages below use textContent.
   panel.innerHTML = `
     <div class="obj-heading">
-      <div><p class="eyebrow">04 / OBJECT STORAGE</p><h1>对象存储 <span>本地模拟</span></h1></div>
+      <div><p class="eyebrow">OBJECT STORAGE</p><h1>对象存储 <span>本地模拟</span></h1></div>
       <div class="obj-actions">
         <span class="obj-identity"><strong></strong><span class="badge"></span></span>
         <button class="button" id="obj-exit">退出登录</button>
       </div>
     </div>
     <div class="obj-summary">
-      <div><strong>我的存储空间</strong><p>文件保存在本站服务器上，与博客文章和附件库分开存放。</p></div>
-      <div class="obj-volume"><span id="obj-usage">正在读取容量…</span><progress value="0" max="1" aria-label="已使用空间"></progress></div>
+      <div><strong>我的存储空间</strong><p>文件保存在本站服务器，与文章和附件分开存放。</p></div>
+      <div class="obj-volume">
+        <div><span id="obj-total"></span><span id="obj-usage">正在读取容量…</span></div>
+        <progress value="0" max="1" aria-label="已使用空间"></progress>
+      </div>
     </div>
     <div class="obj-bar">
       <div class="obj-actions">
-        <button id="obj-upload" class="button button--primary">↑ 上传文件</button>
+        <button id="obj-upload" class="button button--primary">上传文件</button>
         <input id="obj-files" type="file" multiple hidden>
         <button id="obj-create" class="button">新建文件夹</button>
-        <button id="obj-refresh" class="text-action">刷新</button>
+        <button id="obj-refresh" class="text-action" aria-label="刷新" title="刷新"><span>刷新</span></button>
       </div>
-      <input id="obj-search" type="search" placeholder="搜索全部文件和文件夹" aria-label="搜索全部文件和文件夹" maxlength="200">
+      <label class="obj-search-field">
+        <input id="obj-search" type="search" placeholder="搜索全部文件和文件夹" aria-label="搜索全部文件和文件夹" maxlength="200">
+      </label>
     </div>
     <div id="obj-message" aria-live="polite"></div>
     <section class="obj-box" aria-label="对象列表">
       <div class="obj-path"><nav aria-label="当前路径"></nav>
         <select id="obj-sort" aria-label="排序"><option value="date">最近更新</option><option value="name">按名称</option><option value="size">从大到小</option></select>
       </div>
+      <div class="obj-columns" aria-hidden="true" hidden><span>名称</span><span>大小</span><span>更新时间</span><span>操作</span></div>
       <ul class="obj-list"></ul>
-      <div class="obj-bottom"><span id="obj-count"></span><span>可拖入文件，单个文件最多 10 MiB</span></div>
+      <div class="obj-bottom"><span id="obj-count" role="status"></span><span>支持拖放上传，单个文件最多 10 MiB</span></div>
     </section>`;
   page.replaceChildren(panel);
   const find = selector => panel.querySelector(selector);
+  for (const name of ['upload', 'create', 'refresh', 'exit']) find('#obj-' + name).prepend(icon(name));
+  find('.obj-search-field').prepend(icon('search'));
   find('.obj-identity strong').textContent = user.username;
   find('.obj-identity .badge').textContent = user.role === 'admin' ? '管理员' : '普通用户';
   const list = find('.obj-list');
@@ -222,7 +272,8 @@ async function mountObjects(page, signal, ui, user, login) {
     limits = data.limits;
     const used = objects.reduce((sum, item) => sum + item.size, 0);
     const folders = objects.filter(row => folder(row.key)).length;
-    find('#obj-usage').textContent = `${objects.length - folders} 个文件 · ${folders} 个文件夹　${size(used)} / ${size(limits.total)}`;
+    find('#obj-total').textContent = `${objects.length - folders} 个文件 · ${folders} 个文件夹`;
+    find('#obj-usage').textContent = `${size(used)} / ${size(limits.total)}`;
     find('progress').value = used / limits.total;
     if (prefix && !objects.some(row => row.key === prefix)) prefix = '';
     render();
@@ -239,7 +290,7 @@ async function mountObjects(page, signal, ui, user, login) {
   function render() {
     const nav = find('nav');
     find('.obj-more')?.remove();
-    nav.replaceChildren(action('全部文件', () => openFolder('')));
+    nav.replaceChildren(icon('folder', 20), action('全部文件', () => openFolder('')));
     let path = '';
     for (const part of prefix.split('/').filter(Boolean)) {
       path += part + '/';
@@ -253,7 +304,8 @@ async function mountObjects(page, signal, ui, user, login) {
       return key.startsWith(prefix) && key !== prefix && !key.slice(prefix.length).replace(/\/$/, '').includes('/');
     });
     const count = find('#obj-count');
-    count.textContent = (query ? '全桶搜索 · ' : '') + `${matches.length} 项`;
+    count.textContent = (query ? '搜索结果 · ' : '') + `${matches.length} 项`;
+    find('.obj-columns').hidden = !matches.length;
     matches.sort((a, b) => Number(folder(b.key)) - Number(folder(a.key))
       || (sort.value === 'date' && b.updatedAt.localeCompare(a.updatedAt))
       || (sort.value === 'size' && b.size - a.size)
@@ -261,7 +313,8 @@ async function mountObjects(page, signal, ui, user, login) {
     list.replaceChildren();
     if (!matches.length) {
       const empty = element('li', 'obj-empty');
-      empty.append(element('strong', '', query ? '没有找到匹配的文件' : '这里还没有文件'),
+      empty.append(icon(query ? 'search' : 'folder', 48),
+        element('strong', '', query ? '没有找到匹配的文件' : '这里还没有文件'),
         element('span', '', query ? '换个名称，或清空搜索框。' : '把文件拖到这里，或点击「上传文件」。'));
       list.append(empty);
       return;
@@ -275,22 +328,30 @@ async function mountObjects(page, signal, ui, user, login) {
         const {key} = row;
         const label = filename(key);
         const item = element('li', 'obj-row');
-        const type = folder(key) ? '目录' : (label.match(/\.([a-z\d]{1,5})$/i)?.[1].toUpperCase() || '文件');
-        const icon = element('span', folder(key) ? 'obj-icon obj-folder' : 'obj-icon', type);
+        const type = folder(key) ? 'folder' : /\.(png|jpe?g|gif|webp|svg)$/i.test(label) ? 'image'
+          : /\.(zip|tar|gz|7z|rar)$/i.test(label) ? 'archive' : 'file';
         const name = action(query ? key : label, () => folder(key) ? openFolder(key) : details(row));
         name.className = 'obj-name';
+        name.prepend(icon(type, 23));
+        if (folder(key)) name.setAttribute('aria-description', '文件夹');
         const actions = element('div', 'obj-actions');
         if (!folder(key)) {
-          const link = anchor('下载', downloadPath(key));
+          const link = anchor('', downloadPath(key));
+          link.append(icon('download'), element('span', '', '下载'));
+          link.setAttribute('aria-label', '下载 ' + label);
+          link.title = '下载';
           link.download = label;
           actions.append(link);
         }
-        const remove = action('删除', () => confirmRemove(row));
+        const remove = action('', () => confirmRemove(row));
+        remove.append(icon('remove'), element('span', '', '删除'));
+        remove.title = '删除';
         remove.className = 'text-action';
         remove.setAttribute('aria-label', '删除 ' + label);
         actions.append(remove);
-        item.append(icon, name, element('span', 'obj-size', folder(key) ? '—' : size(row.size)),
-          element('time', '', date.format(new Date(row.updatedAt))), actions);
+        const time = element('time', '', date.format(new Date(row.updatedAt)));
+        time.dateTime = row.updatedAt;
+        item.append(name, element('span', 'obj-size', folder(key) ? '—' : size(row.size)), time, actions);
         list.append(item);
       }
       shown += 40;

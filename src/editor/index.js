@@ -24,6 +24,40 @@ function button(label, callback) {
   return el;
 }
 
+const paths = {
+  粗体: "M7 4h6a4 4 0 0 1 0 8H7m0-8v16h7a4 4 0 0 0 0-8h-1",
+  斜体: "M11 4h8M5 20h8M15 4 9 20",
+  删除线: "M18 7C16 2 6 3 6 8q0 2 5 4m3 0q4 1 4 4c0 5-10 6-12 1M3 12h18",
+  引用: "M4 12V6h6v7q0 4-5 5M4 12h6m4 0V6h6v7q0 4-5 5m-1-6h6",
+  项目列表: "M4 5h.5M4 12h.5M4 19h.5M9 5h11M9 12h11M9 19h11",
+  编号列表: "M3 5l2-1v6M3 15a2 2 0 1 1 3 2l-3 3h4M11 7h10M11 17h10",
+  行内代码: "m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+  代码块: "M3 4h18v16H3ZM9 9l-3 3 3 3m6-6 3 3-3 3",
+  取消缩进: "M3 4h18M3 20h18M12 9h9M12 15h9M7 9l-4 3 4 3",
+  分隔线: "M3 12h18M7 5h10M7 19h10",
+  撤销: "m8 5-5 5 5 5M3 10h12a5 5 0 0 1 0 10h-2",
+  重做: "m16 5 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2",
+  链接: "m9 15 6-6m-5 0 4-4a4 4 0 0 1 6 6l-4 4m-2 0-4 4a4 4 0 1 1-6-6l4-4",
+  图片: "M3 4h18v16H3ZM3 16l5-5 5 5 3-3 5 5M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+};
+function formatButton(label, run) {
+  const control = button("", run);
+  control.title = label;
+  control.setAttribute("aria-label", label);
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("width", "18");
+  icon.setAttribute("height", "18");
+  icon.setAttribute("class", "studio-icon");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", paths[label]);
+  icon.append(path);
+  control.append(icon);
+  return control;
+}
+
 function markRule(pattern, mark) {
   return new InputRule(pattern, (state, match, start, end) => {
     const from = start + match[1].length;
@@ -69,6 +103,7 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
   feedback.setAttribute("role", "status");
   const surface = make("div", null, "writing-surface");
   const sourceInput = make("textarea", null, "markdown-input writing-source");
+  sourceInput.placeholder = "在这里输入 Markdown…";
   sourceInput.rows = 12;
   sourceInput.maxLength = limit;
   sourceInput.setAttribute("aria-label", "Markdown 正文源码");
@@ -84,6 +119,8 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
     state: EditorState.create({ schema, doc: initialDoc ?? undefined, plugins: extensions }),
     attributes: { class: "prose visual-writing-input", role: "textbox", "aria-label": "可视化正文", "aria-multiline": "true", spellcheck: "false" },
     editable: () => visual && !readOnly,
+    scrollThreshold: { top: 105, bottom: 0, left: 0, right: 0 },
+    scrollMargin: { top: 115, bottom: 10, left: 0, right: 0 },
     nodeViews: {
       image({ attrs }) {
         const dom = make("img");
@@ -107,6 +144,7 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
         return;
       }
       view.updateState(next);
+      updateFormatting();
       if (transaction.docChanged) changed();
     },
   });
@@ -153,23 +191,39 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
   }
   const block = make("select");
   block.setAttribute("aria-label", "段落和标题级别");
-  for (const [value, label] of [["", "段落 / 标题"], ["0", "正文段落"], ...Array.from({length: 6}, (_, i) => [String(i + 1), `标题 ${i + 1}`])]) {
+  for (const [value, label] of [["", "段落"], ["0", "正文段落"], ...Array.from({length: 6}, (_, i) => [String(i + 1), `标题 ${i + 1}`])]) {
     const option = make("option", label); option.value = value; block.append(option);
   }
   block.addEventListener("change", () => {
     if (block.value !== "") run(block.value === "0" ? setBlockType(nodes.paragraph) : setBlockType(nodes.heading, { level: Number(block.value) }));
-    block.value = "";
+    updateFormatting();
   });
+  const markButtons = new Map();
   const blockTools = [block, ...[
-    ["粗体", toggleMark(marks.strong)], ["斜体", toggleMark(marks.em)], ["删除线", toggleMark(marks.strike)],
+    ["粗体", toggleMark(marks.strong), marks.strong], ["斜体", toggleMark(marks.em), marks.em], ["删除线", toggleMark(marks.strike), marks.strike],
     ["引用", wrapIn(nodes.blockquote)], ["项目列表", wrapInList(nodes.bullet_list)], ["编号列表", wrapInList(nodes.ordered_list)],
-    ["行内代码", toggleMark(marks.code)], ["代码块", setBlockType(nodes.code_block)], ["取消缩进", lift],
+    ["行内代码", toggleMark(marks.code), marks.code], ["代码块", setBlockType(nodes.code_block)], ["取消缩进", lift],
     ["分隔线", (state, dispatch) => { dispatch(state.tr.replaceSelectionWith(nodes.horizontal_rule.create())); return true; }],
     ["撤销", undo], ["重做", redo],
-  ].map(([label, command]) => button(label, () => run(command)))];
-  const linkButton = button("链接", () => openInsert(false));
-  const pictureButton = button("图片", () => openInsert(true));
+  ].map(([label, command, mark]) => {
+    const control = formatButton(label, () => run(command));
+    if (mark) markButtons.set(mark, control);
+    return control;
+  })];
+  const linkButton = formatButton("链接", () => openInsert(false));
+  const pictureButton = formatButton("图片", () => openInsert(true));
   tools.append(toolbarLabel, ...blockTools, linkButton, pictureButton);
+
+  function updateFormatting() {
+    const { storedMarks, selection, doc } = view.state;
+    const { empty, from, to, $from } = selection;
+    block.value = visual && $from.parent.type === nodes.heading ? String($from.parent.attrs.level) : "";
+    for (const [mark, control] of markButtons) {
+      const active = empty ? mark.isInSet(storedMarks || $from.marks()) : doc.rangeHasMark(from, to, mark);
+      control.setAttribute("aria-pressed", String(Boolean(visual && active)));
+    }
+    surface.classList.toggle("is-empty", doc.childCount === 1 && doc.firstChild.type === nodes.paragraph && !doc.firstChild.content.size);
+  }
 
   function refresh() {
     sourceInput.hidden = visual;
@@ -178,8 +232,10 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
     mode.disabled = readOnly;
     mode.textContent = visual ? "Markdown 源码" : "返回可视化";
     mode.setAttribute("aria-pressed", String(!visual));
+    tools.classList.toggle("is-source", !visual);
     for (const control of [...blockTools, linkButton]) control.disabled = readOnly || !visual;
     pictureButton.disabled = readOnly;
+    updateFormatting();
     view.setProps({ editable: () => visual && !readOnly });
   }
 
@@ -235,6 +291,7 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
     const buttons = make("div", null, "writing-dialog-actions");
     const cancel = button("取消", () => editorDialog.close());
     const insert = button("插入", () => submit());
+    insert.classList.add("button--primary");
     function submit() {
       if (readOnly) return;
       if (image) {
