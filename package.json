@@ -8,6 +8,7 @@
     "prestart": "npm run build:editor",
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.admin src/server.js",
     "admin:hash": "node scripts/admin-hash.js",
+    "attachments:migrate": "node --env-file-if-exists=.env scripts/migrate-attachments.js",
     "stage:pages": "node --env-file-if-exists=.env scripts/stage-pages.js",
     "build:pages": "node scripts/build-pages.js",
     "test": "node --test --experimental-test-isolation=none"

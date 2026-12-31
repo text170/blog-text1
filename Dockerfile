@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --chown=node:node src ./src
+COPY --chown=node:node scripts/migrate-attachments.js ./scripts/
 COPY --chown=node:node public ./public
 RUN npm run build:editor
 RUN mkdir -p /app/data && chown node:node /app/data
