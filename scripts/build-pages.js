@@ -118,7 +118,11 @@ async function exportPages(directory, { contentDir = snapshotDirectory, baseUrl 
   }
   await fs.mkdir(directory, { recursive: true });
   await fs.mkdir(path.join(directory, "fonts"), { recursive: true });
-  for (const name of ["styles.css", "app.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt"]) {
+  await fs.mkdir(path.join(directory, "art"), { recursive: true });
+  for (const name of [
+    "styles.css", "app.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt",
+    "art/mark.svg", "art/river.webp", "art/journal.webp", "art/lane.webp", "art/typewriter.webp",
+  ]) {
     await fs.copyFile(path.join(assets, name), path.join(directory, name));
   }
   await fs.writeFile(path.join(directory, ".nojekyll"), "");

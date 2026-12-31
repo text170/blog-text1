@@ -104,74 +104,128 @@ function statePage(heading, message, type, retry) {
   main.replaceChildren(page);
 }
 
-const homeMarkup = [
-  '<section class="hero" aria-labelledby="home-title">',
-  '  <div class="hero-copy">',
-  '    <p class="eyebrow"><span class="accent-mark" aria-hidden="true">✳</span> &nbsp; THE PERSONAL JOURNAL</p>',
-  '    <h1 id="home-title">在纸页与<br>像素之间<span>。</span></h1>',
-  '    <p class="hero-intro">关于设计、技术与日常的随笔。<br>在快速滚动的世界里，留一点时间慢慢读。</p>',
-  '    <a class="hero-link" href="#articles">翻开手记 <span aria-hidden="true">↓</span></a>',
-  '  </div>',
-  '  <svg class="hero-art" viewBox="0 0 500 352" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">',
-  '    <defs><pattern id="paper-grid" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M1 1h1m2 3h1" stroke="#584046" stroke-opacity=".16" stroke-linecap="round"/></pattern></defs>',
-  '    <rect width="500" height="352" fill="url(#paper-grid)"/>',
-  '    <path d="M19 34 17 17l44 1 421-2-1 318-353-1-111 2 1-22M24 52v245m453-245v245" fill="none" stroke="#554335" stroke-opacity=".43" stroke-dasharray="18 3 2 4"/>',
-  '    <text x="33" y="44" font-size="11" font-weight="700" letter-spacing="1.5" fill="#40322b">FIELD NOTES</text>',
-  '    <text x="467" y="318" text-anchor="end" font-size="10" letter-spacing="1.3" fill="#40322b">PAPER × PIXELS · No. 01</text>',
-  '    <circle cx="251" cy="170" r="105" fill="none" stroke="#705b55" stroke-opacity=".6" stroke-dasharray="2 7"/>',
-  '    <g transform="translate(177 66) rotate(17 78 106)">',
-  '      <path d="M5 4h156l-1 210L7 216Z" fill="#40322b"/>',
-  '      <path d="M0 1 154 0l2 209L1 211Z" fill="#9d8897" stroke="#40322b" stroke-width="1.5"/>',
-  '      <path d="M15 3V208" stroke="#40322b" stroke-opacity=".7" stroke-dasharray="3 4"/>',
-  '    </g>',
-  '    <g transform="translate(153 56) rotate(-11 80 109)">',
-  '      <path d="M5 5h157l5 209-13 9H5Z" fill="#40322b"/>',
-  '      <path d="m0 2 56-2 104 1-1 194-11 8-5 11-60 2-23-2-11 3-20-3-28 4Z" fill="#f9edce" stroke="#40322b" stroke-width="1.5"/>',
-  '      <path d="m159 195-16 6v13m-124-212 1 212m13-81 100-1m-100 20 98 1m-98 18 72-1" fill="none" stroke="#40322b" stroke-opacity=".44"/>',
-  '      <circle cx="90" cy="77" r="43" fill="#bc6749" fill-opacity=".68"/>',
-  '      <path d="M90 40v74M53 77h74M64 51l52 52M64 103l52-52" stroke="#482d32" stroke-width="1.6"/>',
-  '      <text x="34" y="202" font-size="10" letter-spacing="2" fill="#40322b">VOL. 01</text>',
-  '    </g>',
-  '    <g transform="translate(355 82) rotate(9)"><path d="M0 1h74v35H1Z M4 5h66v27H5Z" fill="none" stroke="#963c30" stroke-dasharray="15 2 1 2"/><text x="37" y="23" text-anchor="middle" font-size="12" letter-spacing="2" fill="#963c30">存 档</text></g>',
-  '    <path d="M111 235h21m-11-10 1 21m265-12h12m-6-6v13M48 274l13-2m4 2 18-3m337-217 25-4" stroke="#40322b" stroke-opacity=".55" stroke-width="1.4"/>',
-  '  </svg>',
-  '</section>',
-  '<section id="articles" class="archive" aria-labelledby="archive-title" tabindex="-1">',
-  '  <div class="section-head">',
-  '    <div class="archive-heading"><p class="eyebrow">01 / THE ARCHIVE</p><h2 id="archive-title">最新文章</h2><p class="section-count" id="entry-count" role="status"></p></div>',
-  '    <form class="archive-filters" role="search" aria-label="搜索文章" hidden>',
-  '      <label class="archive-search">',
-  '        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="m12.5 12.5 5.5 5.5"/></svg>',
-  '        <input type="search" id="entry-search" aria-label="搜索标题或摘要" placeholder="搜索标题或摘要" maxlength="420">',
-  '      </label>',
-  '      <select id="entry-year" aria-label="按年份筛选"><option value="">全部年份</option></select>',
-  '      <button type="reset" class="text-action" disabled>重置</button>',
-  '    </form>',
-  '  </div>',
-  '  <div id="entry-results" aria-busy="true"></div>',
-  '</section>',
-].join('');
+const homeMarkup = `
+  <section class="hero" aria-labelledby="home-title">
+    <div class="hero-copy">
+      <p class="journal-kicker" lang="en">Personal Journal</p>
+      <h1 id="home-title">在纸页与像素之间<span>。</span></h1>
+      <p class="hero-intro">关于设计、技术与日常的随笔。<br>在快速滚动的世界里，留一点时间慢慢读。</p>
+      <div class="hero-actions">
+        <a class="hero-link" href="#articles">浏览文章<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v14m-6-6 6 6 6-6"/></svg></a>
+        <button type="button" class="subscribe" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none"/><path d="M3 9a8 8 0 0 1 8 8M3 3a14 14 0 0 1 14 14"/></svg>订阅更新</button>
+      </div>
+    </div>
+  </section>
+  <section id="articles" class="archive" aria-labelledby="archive-title" tabindex="-1">
+    <div class="section-head">
+      <div class="archive-heading"><h2 id="archive-title">最新文章</h2><p class="section-count" id="entry-count" role="status"></p></div>
+      <form class="archive-filters" role="search" aria-label="搜索文章" hidden>
+        <label class="archive-search">
+          <svg width="18" height="18" viewBox="0 0 22 22" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.8"/><path d="m14.5 14.5 5 5"/></svg>
+          <input type="search" id="entry-search" aria-label="搜索标题或摘要" placeholder="搜索文章" maxlength="420">
+        </label>
+        <label class="year-picker">
+          <select id="entry-year" aria-label="按年份筛选"><option value="">全部年份</option></select>
+          <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><path d="m4.5 7 4.5 4.5L13.5 7"/></svg>
+        </label>
+        <button type="reset" class="text-action reset-filter" hidden>清空筛选</button>
+        <div class="view-switch" role="group" aria-label="文章视图">
+          <button type="button" data-view="grid" title="卡片视图" aria-label="卡片视图" aria-pressed="true">
+            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>
+          </button>
+          <button type="button" data-view="list" title="列表视图" aria-label="列表视图" aria-pressed="false">
+            <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h11M7 10h11M7 16h11M2 4h1M2 10h1M2 16h1"/></svg>
+          </button>
+        </div>
+      </form>
+    </div>
+    <div id="entry-results" aria-busy="true"></div>
+  </section>`;
+
+function subscribeDialog() {
+  const dialog = element('dialog', 'feed-dialog');
+  dialog.setAttribute('aria-labelledby', 'feed-title');
+  const heading = element('h2', '', '订阅纸间');
+  heading.id = 'feed-title';
+  const address = element('input');
+  address.readOnly = true;
+  address.setAttribute('aria-label', 'Atom 订阅地址');
+  address.value = new URL(siteHome + 'feed.xml', location.href).href;
+  address.onclick = () => address.select();
+  const actions = element('div', 'dialog-actions');
+  const copy = action('复制地址', async () => {
+    try {
+      await navigator.clipboard.writeText(address.value);
+      copy.textContent = '已复制';
+    } catch {
+      address.select();
+      copy.textContent = '请手动复制';
+    }
+  }, true);
+  copy.setAttribute('aria-live', 'polite');
+  actions.append(anchor('查看 Atom 源 ↗', address.value, 'feed-source'), action('关闭', () => dialog.close()), copy);
+  dialog.append(heading, element('p', '', '将下方地址添加到你的 RSS 阅读器，即可收到新文章。'), address, actions);
+  main.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
+}
+
+// Keep each illustration stable when searching, sorting or publishing a new post.
+const covers = ['journal', 'lane', 'typewriter'];
+const demoCovers = new Map([
+  ['0e8f08b7-6e41-4f62-8d11-c3c43418b1ad', 'journal'],
+  ['8db1fb1e-e2a0-4c13-85c9-169e96c99ee8', 'lane'],
+  ['b483701c-02cd-442a-bec3-27a4fd46ba18', 'typewriter'],
+]);
+
+function coverArt(article, index = 0) {
+  const name = demoCovers.get(article.id) ?? covers[parseInt(article.id.slice(0, 6), 16) % covers.length];
+  const image = element('img');
+  image.alt = '';
+  image.width = 900;
+  image.height = 450;
+  image.decoding = 'async';
+  image.loading = index < 3 ? 'eager' : 'lazy';
+  image.src = siteHome + 'art/' + name + '.webp';
+  return image;
+}
 
 function entryCard(article, index) {
   const entry = element('li', 'entry');
   const link = anchor('', articlePath(article.id));
   link.setAttribute('aria-labelledby', `entry-title-${index}`);
-  const art = element('div', `entry-art entry-art--${index % 3}`);
-  art.setAttribute('aria-hidden', 'true');
-  art.append(element('span', 'entry-number', String(index + 1).padStart(2, '0')));
+  const art = element('div', 'entry-art');
+  art.append(coverArt(article, index));
   const copy = element('div', 'entry-copy');
   const meta = element('div', 'entry-meta');
   meta.append(publishedTime(article.publishedAt));
   const heading = element('h3', '', article.title);
   heading.id = `entry-title-${index}`;
-  const arrow = element('span', 'entry-arrow', '↗');
-  arrow.setAttribute('aria-hidden', 'true');
-  copy.append(meta, heading);
+  const arrow = element('span', 'entry-arrow');
+  arrow.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>';
+  copy.append(meta, heading, arrow);
   if (article.summary) copy.append(element('p', '', article.summary));
-  copy.append(arrow);
   link.append(art, copy);
   entry.append(link);
   return entry;
+}
+
+function initViews(filters, results) {
+  const key = 'paper-pixels:archive-view';
+  const buttons = filters.querySelectorAll('[data-view]');
+  function apply(mode) {
+    results.dataset.layout = mode === 'list' ? 'list' : 'grid';
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(button.dataset.view === results.dataset.layout));
+    }
+  }
+  try { apply(localStorage.getItem(key)); } catch { apply('grid'); }
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      apply(button.dataset.view);
+      try { localStorage.setItem(key, button.dataset.view); } catch { /* Session only. */ }
+    });
+  }
 }
 
 function searchText(text) {
@@ -187,7 +241,8 @@ function showEntries(articles, count, results) {
   const filters = main.querySelector('.archive-filters');
   const search = filters.querySelector('#entry-search');
   const year = filters.querySelector('#entry-year');
-  const reset = filters.querySelector('button');
+  const reset = filters.querySelector('[type=reset]');
+  initViews(filters, results);
   const formatYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' });
   const entries = articles.map((article, index) => {
     const date = Date.parse(article.publishedAt);
@@ -206,7 +261,7 @@ function showEntries(articles, count, results) {
     const terms = query.split(/\s+/);
     const matches = entries.filter(entry => (!year.value || entry.year === year.value)
       && terms.every(term => entry.text.includes(term)));
-    reset.disabled = !search.value && !year.value;
+    reset.hidden = !search.value && !year.value;
     count.textContent = `${query || year.value ? '找到' : '共'} ${matches.length} 篇`;
     if (!matches.length) {
       results.replaceChildren(notice('没有匹配的文章，试试其他关键词或年份。'));
@@ -246,6 +301,7 @@ function showEntries(articles, count, results) {
 
 async function home(signal) {
   main.innerHTML = homeMarkup; // Static document markup only.
+  main.querySelector('.subscribe').addEventListener('click', subscribeDialog);
   const results = main.querySelector('#entry-results');
   const count = main.querySelector('#entry-count');
   async function load() {
@@ -336,11 +392,12 @@ async function reading(id, signal) {
     const prose = rendered || element('div', 'prose');
     if (!rendered) renderSanitizedMarkdown(prose, article.html);
     meta.append(publishedTime(article.publishedAt), ' · ', readingTime(prose.textContent));
-    head.append(element('p', 'eyebrow', '02 / THE ARTICLE'), element('h1', '', article.title), meta);
+    head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
     page.append(articleTools(article.id), head);
+    if (demoCovers.has(article.id)) page.append(coverArt(article));
     appendContents(page, prose);
-    page.append(prose);
+    page.append(prose, anchor('← 更多文章', siteHome + '#articles', 'reading-end'));
     main.replaceChildren(page);
   } catch (error) {
     if (signal.aborted) return;
@@ -392,6 +449,19 @@ function focusLocation(moveFocus) {
   }
 }
 
+function updateNavigation() {
+  const onArticle = snapshot?.article || routePath(location.pathname).startsWith('/articles/');
+  const home = snapshot ? !snapshot.article : routePath(location.pathname) === '/';
+  const current = location.hash === '#about' ? 'about' : onArticle || (home && location.hash === '#articles')
+    ? 'articles' : home ? 'home' : null;
+  for (const name of ['home', 'articles', 'about']) {
+    const link = document.querySelector('.nav-' + name);
+    if (name === current) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+}
+window.addEventListener('hashchange', updateNavigation);
+
 async function renderRoute(moveFocus = false) {
   currentPage?.abort();
   const controller = new AbortController();
@@ -401,6 +471,7 @@ async function renderRoute(moveFocus = false) {
   const path = routePath(location.pathname);
   const { signal } = controller;
   title();
+  updateNavigation();
   if (snapshot) {
     if (snapshot.article) await reading(snapshot.article.id, signal);
     else await home(signal);

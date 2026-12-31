@@ -34,7 +34,10 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(!home.includes(draft.title));
     assert.ok(!feed.includes(draft.id));
   }
-  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "articles", "feed.xml", "fonts", "index.html", "styles.css"]);
+  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "art", "articles", "feed.xml", "fonts", "index.html", "styles.css"]);
+  assert.ok(home.includes('href="./art/mark.svg"'));
+  assert.deepEqual((await fs.readdir(path.join(out, "art"))).sort(),
+    ["journal.webp", "lane.webp", "mark.svg", "river.webp", "typewriter.webp"]);
 });
 
 test("GitHub Pages ships the complete webfont and attribution beside the stylesheet", async (t) => {
