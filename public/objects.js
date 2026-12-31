@@ -16,6 +16,12 @@ function category(key) {
   return 'other';
 }
 
+function validPassword(value) {
+  if (!value.trim() || value.length > 256) return false;
+  const length = [...value].length;
+  return length >= 12 && length <= 128;
+}
+
 const paths = {
   upload: 'M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 5 5-5 5 5',
   download: 'M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3M12 3v12m-5-5 5 5 5-5',
@@ -108,6 +114,12 @@ export async function mountStorage(signal, ui) {
       password.type = confirmation.type = reveal.checked ? 'text' : 'password';
     }
 
+    function clearPasswords() {
+      password.value = confirmation.value = '';
+      reveal.checked = false;
+      showPasswords();
+    }
+
     function setMode(register) {
       if (registering === register || submit.disabled) return;
       clearError();
@@ -122,9 +134,7 @@ export async function mountStorage(signal, ui) {
       else password.removeAttribute('aria-describedby');
       password.autocomplete = register ? 'new-password' : 'current-password';
       confirmation.disabled = confirmation.closest('label').hidden = !register;
-      password.value = confirmation.value = '';
-      reveal.checked = false;
-      showPasswords();
+      clearPasswords();
       submit.textContent = register ? '注册并进入' : '登录并进入';
       messages.replaceChildren();
     }
@@ -138,6 +148,7 @@ export async function mountStorage(signal, ui) {
     }
 
     function invalid(input, text) {
+      clearPasswords();
       input.setAttribute('aria-invalid', 'true');
       input.setAttribute('aria-errormessage', 'obj-feedback');
       messages.replaceChildren(notice(text, 'error'));
@@ -165,9 +176,8 @@ export async function mountStorage(signal, ui) {
       if (registering) {
         if (!/^[a-z0-9_\p{Unified_Ideograph}-]{3,24}$/u.test(name)) return invalid(username, '请按提示填写用户名。');
         if (name === 'admin') return invalid(username, 'admin 是管理员专用账号，请换一个用户名。');
-        const length = [...password.value].length;
-        if (length < 12 || length > 128 || !password.value.trim()) return invalid(password, '密码应为 12–128 个字符，且不能全为空白。');
-        if (password.value !== confirmation.value) return invalid(confirmation, '两次输入的密码不一致。');
+        if (!validPassword(password.value)) return invalid(password, '密码应为 12–128 个字符，且不能全为空白。');
+        if (password.value !== confirmation.value) return invalid(password, '两次输入的密码不一致，请重新输入。');
       }
       const verb = registering ? '注册' : '登录';
       const path = registering ? '/api/auth/register' : '/api/auth/login';
@@ -177,7 +187,7 @@ export async function mountStorage(signal, ui) {
         const result = await api(path, signal, 'POST', { username: name, password: password.value });
         if (signal.aborted) return;
         if (!result.authenticated || !result.user) throw new Error('未能建立登录会话。');
-        password.value = confirmation.value = '';
+        clearPasswords();
         sessionChanged();
         await enter(result.user);
       } catch (error) {
@@ -209,6 +219,7 @@ async function mountObjects(page, signal, ui, user, login) {
       <div><p class="eyebrow">OBJECT STORAGE</p><h1>对象存储 <span>本地模拟</span></h1></div>
       <div class="obj-actions">
         <span class="obj-identity"><strong></strong><span class="badge"></span></span>
+        <button type="button" class="text-action" id="obj-security" aria-haspopup="dialog">账号安全</button>
         <button class="button" id="obj-exit">退出登录</button>
       </div>
     </div>
@@ -259,6 +270,7 @@ async function mountObjects(page, signal, ui, user, login) {
   const picker = find('#obj-files');
   const message = find('#obj-message');
   const files = find('.obj-box');
+  const security = find('#obj-security');
   let objects = [], limits, prefix = '', busy = false;
   const active = () => !signal.aborted && panel.isConnected;
   const tell = (text, kind, retry) => message.replaceChildren(notice(text, kind, retry));
@@ -269,7 +281,7 @@ async function mountObjects(page, signal, ui, user, login) {
     busy = true;
     message.replaceChildren();
     panel.setAttribute('aria-busy', 'true');
-    files.inert = find('.obj-bar').inert = find('#obj-exit').disabled = true;
+    files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = true;
     try {
       await task();
     } catch (error) {
@@ -279,7 +291,7 @@ async function mountObjects(page, signal, ui, user, login) {
     } finally {
       busy = false;
       panel.setAttribute('aria-busy', 'false');
-      files.inert = find('.obj-bar').inert = find('#obj-exit').disabled = false;
+      files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = false;
     }
   }
 
@@ -399,6 +411,88 @@ async function mountObjects(page, signal, ui, user, login) {
     panel.append(modal);
     return { modal, actions, content };
   }
+
+  security.onclick = () => {
+    const { modal, actions, content } = dialog('账号安全');
+    const account = element('div', 'obj-account');
+    const feedback = element('div', 'obj-feedback');
+    const revoke = action('退出其他登录', () => {
+      if (window.confirm('退出此账号在其他浏览器的登录？当前浏览器将保持登录。')) submit(false);
+    });
+    revoke.className = 'text-action';
+    account.append(element('strong', '', user.username), revoke);
+    actions.before(account, feedback);
+    actions.firstChild.textContent = '关闭';
+    let pending = false;
+
+    if (user.role === 'admin') {
+      feedback.before(element('p', '', '管理员密码由站长在服务器上配置。'));
+    } else {
+      const fields = element('div');
+      fields.innerHTML = `
+        <input type="hidden" name="username" autocomplete="username">
+        <label class="field">当前密码<input type="password" name="currentPassword" autocomplete="current-password" required></label>
+        <label class="field"><span id="obj-pass-label">新密码</span>
+          <input type="password" name="newPassword" autocomplete="new-password" required aria-labelledby="obj-pass-label" aria-describedby="obj-pass-help">
+          <small id="obj-pass-help">使用 12–128 个字符，不能全为空白。</small>
+        </label>
+        <label class="field">确认新密码<input type="password" name="confirmation" autocomplete="new-password" required></label>
+        <p>修改密码后，其他浏览器将自动退出登录。</p>`;
+      feedback.before(fields);
+      const { username, currentPassword, newPassword, confirmation } = content.elements;
+      username.value = user.username;
+      const save = element('button', 'button button--primary', '修改密码');
+      save.type = 'submit';
+      actions.append(save);
+      const invalid = (input, text) => {
+        feedback.replaceChildren(notice(text, 'error'));
+        input.focus();
+        input.select();
+      };
+      content.oninput = () => feedback.replaceChildren();
+      content.onsubmit = event => {
+        event.preventDefault();
+        if (!validPassword(newPassword.value)) return invalid(newPassword, '新密码需为 12–128 个字符，且不能全为空白。');
+        if (newPassword.value === currentPassword.value) return invalid(newPassword, '新密码不能与当前密码相同。');
+        if (newPassword.value !== confirmation.value) return invalid(confirmation, '两次输入的新密码不一致。');
+        submit(true);
+      };
+    }
+
+    async function submit(change) {
+      if (pending || !active()) return;
+      pending = true;
+      const { currentPassword, newPassword } = content.elements;
+      for (const control of content.elements) control.disabled = true;
+      feedback.replaceChildren(notice('正在处理…'));
+      try {
+        const { revoked } = change
+          ? await api('/api/auth/password', signal, 'POST', { currentPassword: currentPassword.value, newPassword: newPassword.value })
+          : await api('/api/auth/logout-others', signal, 'POST', {});
+        if (!active()) return;
+        if (change) sessionChanged();
+        modal.close();
+        const result = revoked ? '已退出其他 ' + revoked + ' 个登录。' : '没有其他登录。';
+        tell((change ? '密码已修改。' : '') + result, 'good');
+      } catch (error) {
+        if (!active()) return;
+        if (error.status === 401) {
+          modal.close();
+          return signin();
+        }
+        feedback.replaceChildren(notice(errorText(error, change ? '修改密码失败' : '退出其他登录失败'), 'error'));
+      } finally {
+        content.reset();
+        for (const control of content.elements) control.disabled = false;
+        pending = false;
+        if (modal.open) (change ? currentPassword : revoke).focus();
+      }
+    }
+
+    modal.oncancel = event => { if (pending) event.preventDefault(); };
+    modal.onclose = () => content.reset();
+    modal.showModal();
+  };
 
   function newFolder() {
     const { modal, actions, content } = dialog('新建文件夹');
@@ -544,7 +638,7 @@ async function mountObjects(page, signal, ui, user, login) {
   });
   panel.addEventListener('dragover', event => {
     event.preventDefault();
-    if (!busy) files.classList.add('obj-drop');
+    if (!busy && !find('dialog[open]')) files.classList.add('obj-drop');
   });
   panel.addEventListener('dragleave', event => {
     if (!panel.contains(event.relatedTarget)) files.classList.remove('obj-drop');
@@ -552,7 +646,7 @@ async function mountObjects(page, signal, ui, user, login) {
   panel.addEventListener('drop', event => {
     event.preventDefault();
     files.classList.remove('obj-drop');
-    if (!busy) upload(event.dataTransfer.files);
+    if (!busy && !find('dialog[open]')) upload(event.dataTransfer.files);
   });
   await run(refresh);
 }

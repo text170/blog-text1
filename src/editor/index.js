@@ -179,6 +179,7 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
       visual = true;
     }
     refresh();
+    onChange();
     if (visual) view.focus(); else sourceInput.focus();
   }
   sourceInput.value = source;
@@ -350,6 +351,7 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
   refresh();
   signal?.addEventListener("abort", () => { dialog?.remove(); view.destroy(); }, { once: true });
   return { panel, value, setValue, insertAttachment,
+    getText: () => visual ? view.state.doc.textBetween(0, view.state.doc.content.size, "\n", " ") : null,
     focus: () => visual ? view.focus() : sourceInput.focus(),
     setReadOnly: (next) => { readOnly = next; refresh(); },
   };

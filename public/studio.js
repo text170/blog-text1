@@ -1,5 +1,5 @@
 export function mountStudio(signal, ui) {
-  const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged } = ui;
+  const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged, readingStats } = ui;
   const css = element('link');
   css.rel = 'stylesheet';
   css.href = '/studio.css';
@@ -126,8 +126,11 @@ export function mountStudio(signal, ui) {
       } catch (error) {
         if (signal.aborted) return;
         messages.replaceChildren(notice(errorText(error, '登录失败'), 'error'));
+        password.value = '';
+        password.type = 'password';
+        reveal.setAttribute('aria-pressed', 'false');
+        reveal.title = '显示密码';
         password.focus();
-        password.select();
       } finally {
         submit.disabled = false;
       }
@@ -136,6 +139,35 @@ export function mountStudio(signal, ui) {
 
   function badge(status) {
     return status === 'published' ? element('span', 'badge badge--published', '已发布') : element('span', 'badge', '草稿');
+  }
+
+  function downloadFile(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const link = anchor('', url);
+    link.download = name;
+    link.hidden = true;
+    main.append(link);
+    try { link.click(); } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  }
+
+  function downloadMarkdown({ title, summary, body }) {
+    title = title.trim() || '未命名文章';
+    const filename = title.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-');
+    const escape = text => text.replace(/[\\`*_~[\]<>]/g, '\\$&');
+    const parts = ['# ' + escape(title)];
+    if (summary.trim()) parts.push('> ' + escape(summary.trim()).replaceAll('\n', '\n> '));
+    parts.push(body);
+    const blob = new Blob([parts.join('\n\n')], { type: 'text/markdown;charset=utf-8' });
+    downloadFile(blob, '纸间-' + Array.from(filename).slice(0, 60).join('') + '.md');
+  }
+
+  // In source mode, estimate locally without counting image payloads or link destinations.
+  function sourceText(markdown) {
+    return markdown.replace(/data:image\/[\w.+-]+;base64,[\w+/=]+/gi, ' ')
+      .replace(/!\[[^\[\]\n]*\]\([^()\n]*\)|\]\([^()\n]*\)|<[^<>\n]+>/g, ' ');
   }
 
   const attachmentPath = '/api/admin/attachments';
@@ -368,17 +400,8 @@ export function mountStudio(signal, ui) {
       if (!response.ok) await jsonResponse(response);
       const blob = await response.blob();
       if (!active()) return;
-      const url = URL.createObjectURL(blob);
-      try {
-        const link = anchor('', url);
-        link.download = 'attachments.zip';
-        link.hidden = true;
-        panel.append(link);
-        try { link.click(); } finally { link.remove(); }
-        announce('ZIP 下载已开始。', 'good');
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 30_000);
-      }
+      downloadFile(blob, 'attachments.zip');
+      announce('ZIP 下载已开始。', 'good');
     }, '无法下载 ZIP'));
     toolbar.append(files, refresh, archive);
     content.append(
@@ -434,7 +457,7 @@ export function mountStudio(signal, ui) {
     function handleFailure(target, error, fallback, retry) {
       if (signal.aborted || !target.isConnected) return;
       if (error.status === 401) {
-        if (editing.hasChanges()) target.replaceChildren(notice('登录已过期。请先复制未保存内容，再重新进入后台登录。', 'error'));
+        if (editing.hasChanges()) target.replaceChildren(notice('登录已过期。请先下载 Markdown 保留修改，再重新登录。', 'error'));
         else expired();
         return;
       }
@@ -554,16 +577,42 @@ export function mountStudio(signal, ui) {
       }
       titleInput.addEventListener('input', onChange);
       summaryInput.addEventListener('input', onChange);
-      const writer = writing?.createWritingEditor(body, { signal: controller.signal, onChange }) ?? sourceWriter(body, onChange);
+      const footer = element('div', 'studio-footer');
+      const stats = element('span', 'studio-stats');
+      let statsTimer;
+      function updateStats() {
+        const text = writer.getText?.() ?? sourceText(writer.value());
+        const { count, minutes } = readingStats(text);
+        stats.textContent = count ? `${count} 字 · 约 ${minutes} 分钟读完` : '0 字';
+      }
+      function bodyChanged() {
+        onChange();
+        clearTimeout(statsTimer);
+        statsTimer = setTimeout(updateStats, 150);
+      }
+      controller.signal.addEventListener('abort', () => clearTimeout(statsTimer), { once: true });
+      const writer = writing?.createWritingEditor(body, { signal: controller.signal, onChange: bodyChanged }) ?? sourceWriter(body, bodyChanged);
       const controls = element('div', 'editor-actions');
       function content() { return { title: titleInput.value, summary: summaryInput.value, body: writer.value() }; }
+      const download = action('下载 Markdown', () => downloadMarkdown(content()));
+      download.prepend(icon('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
+      download.title = '下载当前内容，包含未保存的修改。附件只保留链接。';
+      footer.append(stats, download);
+      updateStats();
       editing.hasChanges = () => {
         const fields = content();
         return Object.keys(fields).some((key) => fields[key] !== (saved?.[key] ?? ''));
       };
       function updateButtons() {
-        draft.textContent = saved?.status === 'published' ? '转为草稿' : '保存草稿';
-        publish.textContent = saved?.status === 'published' ? '保存并更新' : '发布文章';
+        const published = saved?.status === 'published';
+        draft.textContent = published ? '转为草稿' : '保存草稿';
+        publish.textContent = published ? '保存并更新' : '发布文章';
+        const shortcut = published ? publish : draft;
+        const other = published ? draft : publish;
+        shortcut.setAttribute('aria-keyshortcuts', 'Control+S Meta+S');
+        shortcut.title = published ? 'Ctrl / ⌘ + S 确认后更新' : 'Ctrl / ⌘ + S 保存草稿';
+        other.removeAttribute('aria-keyshortcuts');
+        other.removeAttribute('title');
       }
       async function save(status) {
         if (saving || !form.reportValidity()) return;
@@ -606,13 +655,21 @@ export function mountStudio(signal, ui) {
       }
       const draft = action('保存草稿', () => void save('draft'));
       const publish = action('发布文章', () => void save('published'), true);
+      document.addEventListener('keydown', event => {
+        if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
+          || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+        event.preventDefault();
+        if (event.repeat || saving || form.querySelector('dialog[open]')) return;
+        if (saved?.status !== 'published') void save('draft');
+        else if (window.confirm('这篇文章已发布。确定将修改立即公开给读者吗？')) void save('published');
+      }, { signal: controller.signal });
       form.addEventListener('submit', (event) => { event.preventDefault(); });
       controls.append(draft, publish);
       head.append(controls);
       updateButtons();
       form.append(
         head, formMessages, field('标题（必填）', titleInput), field('摘要', summaryInput),
-        writer.panel, attachmentLibrary(writer, controller.signal, handleFailure),
+        writer.panel, footer, attachmentLibrary(writer, controller.signal, handleFailure),
       );
       editor.replaceChildren(form);
       if (freshFocus) titleInput.focus();

@@ -31,6 +31,10 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(items[index].includes(title));
     assert.ok(items[index].includes(`datetime="${publishedAt}"`));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
+    const link = article => article && { id: article.id, title: article.title };
+    const { adjacent } = staticData(page);
+    assert.deepEqual(adjacent.older, link(expected[index + 1]));
+    assert.deepEqual(adjacent.newer, link(expected[index - 1]));
     assert.ok(page.includes('src="../../app.js"'));
     assert.ok(page.includes('src="../../reading-list.js"'));
     assert.ok(page.includes(`datetime="${publishedAt}"`));

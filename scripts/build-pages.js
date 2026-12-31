@@ -103,7 +103,7 @@ function staticArchive(articles) {
 function staticPage(template, data, base) {
   const title = data.article ? `${data.article.title} · 纸间` : "纸间 · Paper & Pixels";
   // The HTML is already present in the document, including any embedded images.
-  const payload = escapeHtml(JSON.stringify(data.article ? { article: publicArticle(data.article) } : data));
+  const payload = escapeHtml(JSON.stringify(data.article ? { article: publicArticle(data.article), adjacent: data.adjacent } : data));
   const fallback = data.article
     ? `<article class="reading-page">
         <a class="back-link" href="../../#articles">← 返回文章列表</a>
@@ -124,10 +124,12 @@ async function exportPages(directory, { contentDir = snapshotDirectory, baseUrl 
   // Only versioned content is eligible: never read runtime data, .env, or COS.
   const articles = await collectArticles(contentDir);
   const media = new Set();
-  const pages = articles.map((article) => {
+  const link = article => article && { id: article.id, title: article.title };
+  const pages = articles.map((article, index) => {
     const { html, keys } = renderArticle(article);
     for (const key of keys) media.add(key);
-    return { article: { ...publicArticle(article), html } };
+    const adjacent = { older: link(articles[index + 1]), newer: link(articles[index - 1]) };
+    return { article: { ...publicArticle(article), html }, adjacent };
   });
   const mediaSource = path.join(contentDir, "media");
   if (media.size) {
