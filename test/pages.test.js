@@ -16,6 +16,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
   const feed = await fs.readFile(path.join(out, "feed.xml"), "utf8");
   assert.ok(home.includes('href="./feed.xml"'));
   assert.ok(home.includes('href="./styles.css"'));
+  assert.ok(home.includes('src="./reading-list.js"'));
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
   assert.ok(!home.includes('class="nav-storage"'));
@@ -31,6 +32,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(items[index].includes(`datetime="${publishedAt}"`));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
     assert.ok(page.includes('src="../../app.js"'));
+    assert.ok(page.includes('src="../../reading-list.js"'));
     assert.ok(page.includes(`datetime="${publishedAt}"`));
     assert.doesNotMatch(page, /class="nav-(admin|storage)"/);
     assert.ok(page.includes('href="../../feed.xml"'));
@@ -41,7 +43,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
     assert.ok(!home.includes(draft.title));
     assert.ok(!feed.includes(draft.id));
   }
-  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "art", "articles", "feed.xml", "fonts", "index.html", "styles.css"]);
+  assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "art", "articles", "feed.xml", "fonts", "index.html", "reading-list.js", "styles.css"]);
   assert.ok(home.includes('href="./art/mark.svg"'));
   assert.deepEqual(await fs.readdir(path.join(out, "art")), ["mark.svg"]);
 });

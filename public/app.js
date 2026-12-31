@@ -121,6 +121,7 @@ const homeMarkup = `
       <div class="archive-heading"><h2 id="archive-title">最新文章</h2><p class="section-count" id="entry-count" role="status"></p></div>
       <button type="button" class="subscribe" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none"/><path d="M3 9a8 8 0 0 1 8 8M3 3a14 14 0 0 1 14 14"/></svg>订阅更新</button>
       <form class="archive-filters" role="search" aria-label="搜索文章" hidden>
+        <button type="button" class="bookmark-filter" aria-pressed="false" title="只看这个浏览器收藏的文章" hidden>我的收藏</button>
         <label class="archive-search">
           <svg width="18" height="18" viewBox="0 0 22 22" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.8"/><path d="m14.5 14.5 5 5"/></svg>
           <input type="search" id="entry-search" aria-label="搜索标题或摘要" placeholder="搜索文章" maxlength="420">
@@ -207,7 +208,7 @@ function searchText(text) {
   return text.normalize('NFKC').trim().toLowerCase();
 }
 
-function showEntries(articles, count, results) {
+function showEntries(articles, count, results, signal) {
   if (!articles.length) {
     count.textContent = '共 0 篇';
     results.replaceChildren(notice('还没有公开文章，欢迎过些时候再来看看。'));
@@ -217,6 +218,9 @@ function showEntries(articles, count, results) {
   const search = filters.querySelector('#entry-search');
   const year = filters.querySelector('#entry-year');
   const reset = filters.querySelector('[type=reset]');
+  const favorites = filters.querySelector('.bookmark-filter');
+  const bookmarks = window.readingList?.bindFilter(favorites, filter, signal);
+  favorites.hidden = !bookmarks;
   const formatYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone });
   const entries = articles.map((article, index) => {
     const date = Date.parse(article.publishedAt);
@@ -233,12 +237,16 @@ function showEntries(articles, count, results) {
   function filter() {
     const query = searchText(search.value);
     const terms = query.split(/\s+/);
-    const matches = entries.filter(entry => (!year.value || entry.year === year.value)
+    const savedOnly = bookmarks?.active;
+    const matches = entries.filter(entry => (!savedOnly || window.readingList.includes(entry.article.id))
+      && (!year.value || entry.year === year.value)
       && terms.every(term => entry.text.includes(term)));
-    reset.hidden = !search.value && !year.value;
-    count.textContent = `${query || year.value ? '找到' : '共'} ${matches.length} 篇`;
+    reset.hidden = !search.value && !year.value && !savedOnly;
+    count.textContent = `${reset.hidden ? '共' : '找到'} ${matches.length} 篇`;
     if (!matches.length) {
-      results.replaceChildren(notice('没有匹配的文章，试试其他关键词或年份。'));
+      results.replaceChildren(notice(savedOnly && !query && !year.value
+        ? '暂时没有可阅读的收藏。打开文章，点击「收藏文章」就能把它放在这里。'
+        : '没有匹配的文章，试试清空筛选。'));
       return;
     }
     const list = element('ul', 'entries');
@@ -262,6 +270,7 @@ function showEntries(articles, count, results) {
   filters.addEventListener('reset', event => {
     event.preventDefault();
     search.value = year.value = '';
+    bookmarks?.reset();
     filter();
     search.focus();
   });
@@ -285,7 +294,7 @@ async function home(signal) {
     try {
       const { articles } = snapshot ?? await api('/api/articles', signal);
       if (signal.aborted) return;
-      showEntries(articles, count, results);
+      showEntries(articles, count, results, signal);
     } catch (error) {
       if (!signal.aborted) results.replaceChildren(notice(errorText(error, '无法载入文章'), 'error', load));
     } finally {
@@ -301,7 +310,7 @@ function readingTime(text) {
   return `约 ${Math.max(1, Math.ceil(han / 300 + words / 200))} 分钟读完`;
 }
 
-function articleTools(id) {
+function articleTools(id, signal) {
   const tools = element('div', 'article-tools');
   const fallback = element('input');
   fallback.hidden = true;
@@ -325,7 +334,13 @@ function articleTools(id) {
   });
   copy.className = 'text-action copy-link';
   copy.setAttribute('aria-live', 'polite');
-  tools.append(anchor('← 返回文章列表', `${siteHome}#articles`, 'back-link'), copy, fallback);
+  const print = action('打印', () => window.print());
+  print.className = 'text-action print-article';
+  print.title = '打印文章或在打印窗口中另存为 PDF';
+  const actions = element('div', 'reader-actions');
+  if (window.readingList) actions.append(window.readingList.toggleButton(id, signal));
+  actions.append(copy, print);
+  tools.append(anchor('← 返回文章列表', `${siteHome}#articles`, 'back-link'), actions, fallback);
   return tools;
 }
 
@@ -369,7 +384,7 @@ async function reading(id, signal) {
     meta.append(publishedTime(article.publishedAt), ' · ', readingTime(prose.textContent));
     head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
-    page.append(articleTools(article.id), head);
+    page.append(articleTools(article.id, signal), head);
     appendContents(page, prose);
     page.append(prose, anchor('← 更多文章', siteHome + '#articles', 'reading-end'));
     main.replaceChildren(page);

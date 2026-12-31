@@ -142,7 +142,7 @@ async function exportPages(directory, { contentDir = snapshotDirectory, baseUrl 
   await fs.mkdir(path.join(directory, "fonts"), { recursive: true });
   await fs.mkdir(path.join(directory, "art"), { recursive: true });
   for (const name of [
-    "styles.css", "app.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt",
+    "styles.css", "app.js", "reading-list.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt",
     "art/mark.svg",
   ]) {
     await fs.copyFile(path.join(assets, name), path.join(directory, name));
