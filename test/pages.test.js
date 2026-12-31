@@ -66,11 +66,14 @@ test("stage selects one published article and Pages deploys only its rendered at
   const image = await attachments.save({ name: "runtime-private-name.png", extension: "png", type: "image/png", size: imgBytes.length }, imgBytes);
   const pdf = await attachments.save({ name: "notes.pdf", extension: "pdf", type: "application/pdf", size: pdfBytes.length }, pdfBytes);
   const orphan = await attachments.save({ name: "orphan.png", extension: "png", type: "image/png", size: imgBytes.length }, imgBytes);
+  const inline = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const article = {
     ...articlesByStatus("published"),
     title: "Versioned <title>",
     body: [
       `![an image](/media/${image.key})`,
+      `![embedded image](${inline})`,
+      `![outside image](https://example.com/picture.webp)`,
       `[Download notes](/media/${pdf.key})`,
       `[Same file](/media/${pdf.key})`,
       "`![not an image](/media/" + orphan.key + ")`",
@@ -107,6 +110,8 @@ test("stage selects one published article and Pages deploys only its rendered at
   const data = staticData(page).article;
   for (const html of [fallback, data.html]) {
     assert.ok(html.includes(`src="../../media/${image.key}"`));
+    assert.ok(html.includes(`src="${inline}"`));
+    assert.ok(html.includes(`src="https://example.com/picture.webp"`));
     assert.ok(html.includes(`href="../../media/${pdf.key}"`));
     assert.ok(!html.includes(`src="/media/`));
     assert.ok(!html.includes(`href="/media/`));

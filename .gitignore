@@ -7,4 +7,5 @@ data/
 coverage/
 .blog-test-*/
 dist-pages/
+public/writing-editor.bundle.js
 npm-debug.log*

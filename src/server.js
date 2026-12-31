@@ -5,6 +5,7 @@ const { marked } = require("marked");
 const sanitize = require("sanitize-html");
 const { zipSync } = require("fflate");
 const { createStorage } = require("./storage");
+const { validImageSource } = require("./image-source");
 const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
 
 const publicDir = path.join(__dirname, "..", "public");
@@ -19,15 +20,20 @@ const markdownOptions = {
     allowedTags: [...sanitize.defaults.allowedTags, "img", "del"],
     allowedAttributes: {
       a: ["href", "title"],
-      img: ["src", "alt", "title", "loading"],
+      img: ["src", "alt", "title", "loading", "referrerpolicy"],
       code: ["class"],
     },
     allowedClasses: { code: ["language-*"] },
     allowedSchemes: ["https", "mailto"],
-    allowedSchemesByTag: { img: ["https"] },
+    allowedSchemesByTag: { img: ["https", "data"] },
     allowProtocolRelative: false,
-    transformTags: { img: sanitize.simpleTransform("img", { loading: "lazy" }) },
+    transformTags: { img: cleanImage },
 };
+
+function cleanImage(tagName, attribs) {
+  if (!validImageSource(attribs.src)) delete attribs.src;
+  return { tagName, attribs: { ...attribs, loading: "lazy", referrerpolicy: "no-referrer" } };
+}
 
 const mediaPath = "/media/";
 const localMediaUrl = (key) => `${mediaPath}${key}`;
@@ -128,7 +134,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   app.disable("x-powered-by");
   app.use((_req, res, next) => {
     res.set({
-      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
+      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     });

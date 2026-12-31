@@ -231,99 +231,22 @@ function field(label, input, hint) {
   return wrapper;
 }
 
-function markdownGuide() {
-  const guide = element('details', 'markdown-guide');
-  const examples = element('dl', 'markdown-examples');
-  for (const [label, source] of [
-    ['小标题', '## 小标题'], ['粗体', '**重点**'], ['斜体', '*强调*'],
-    ['引用', '> 引用文字'], ['列表', '- 第一项'], ['编号列表', '1. 第一项'],
-    ['链接', '[链接文字](https://example.com)'],
-    ['图片', '![图片说明](https://example.com/photo.png)'],
-    ['行内代码', '`npm start`'],
-    ['代码块', '```js\nconsole.log("hello");\n```'],
-  ]) {
-    const row = element('div');
-    const sample = element('dd');
-    sample.append(element('code', '', source));
-    row.append(element('dt', '', label), sample);
-    examples.append(row);
-  }
-  guide.append(element('summary', '', 'Markdown 语法提示'), examples,
-    element('p', 'markdown-guide-note', '段落之间留一个空行。图片也可以从下方的附件库插入。'));
-  return guide;
-}
-
-function liveMarkdownPreview(input, signal, handleFailure) {
-  const panel = element('section', 'editor-preview');
-  const header = element('header', 'editor-preview-head');
-  const heading = element('h3', '', '实时预览');
-  const state = element('span', 'editor-preview-state', '随正文更新');
-  const feedback = element('div', 'editor-preview-feedback');
-  const result = element('div', 'prose');
-  heading.id = 'preview-heading';
-  panel.id = 'markdown-preview';
-  panel.setAttribute('aria-labelledby', heading.id);
-  header.append(heading, state);
-  panel.append(header, feedback, result);
-
-  let timer;
-  let pending;
-  let composing = false;
-  function cancel() {
-    clearTimeout(timer);
-    pending?.abort();
-    pending = undefined;
-  }
-  function schedule(immediate = false) {
-    cancel();
-    if (signal.aborted || composing || !panel.isConnected) return;
-    const body = input.value;
-    feedback.replaceChildren();
-    if (!body.trim()) {
-      result.replaceChildren(notice('输入 Markdown 后，排版会自动显示在这里。'));
-      result.setAttribute('aria-busy', 'false');
-      state.textContent = '随正文更新';
-      return;
-    }
-    result.setAttribute('aria-busy', 'true');
-    state.textContent = '正在更新…';
-    timer = setTimeout(async () => {
-      const request = new AbortController();
-      pending = request;
-      const current = () => !signal.aborted && pending === request && panel.isConnected;
-      try {
-        const { html } = await api('/api/admin/preview', request.signal, 'POST', { body });
-        if (!current()) return;
-        if (html?.trim()) renderSanitizedMarkdown(result, html);
-        else result.replaceChildren(notice('正文暂无可预览的内容。'));
-        state.textContent = '随正文更新';
-      } catch (error) {
-        if (!current()) return;
-        state.textContent = '预览未更新';
-        handleFailure(feedback, error, '无法更新预览', () => schedule(true));
-      } finally {
-        if (pending === request) {
-          pending = undefined;
-          result.setAttribute('aria-busy', 'false');
-        }
-      }
-    }, immediate ? 0 : 280);
-  }
-  input.addEventListener('compositionstart', () => {
-    composing = true;
-    cancel();
-    result.setAttribute('aria-busy', 'false');
-    state.textContent = '等待输入完成';
-  }, { signal });
-  input.addEventListener('compositionend', () => {
-    composing = false;
-    schedule();
-  }, { signal });
-  input.addEventListener('input', (event) => {
-    if (!event.isComposing) schedule();
-  }, { signal });
-  signal.addEventListener('abort', cancel, { once: true });
-  return { panel, schedule };
+function sourceWriter(source) {
+  const input = element('textarea', 'markdown-input');
+  input.rows = 12;
+  input.maxLength = 50000;
+  input.value = source;
+  return {
+    panel: field('Markdown 正文', input, '可视化编辑未加载。可以先编辑源码，刷新页面后重试。'),
+    value: () => input.value, setValue: (next) => { input.value = next; },
+    focus: () => input.focus(), setReadOnly: (value) => { input.readOnly = value; },
+    insertAttachment(_asset, markdown) {
+      if (input.readOnly || input.value.length - (input.selectionEnd - input.selectionStart) + markdown.length > input.maxLength) return false;
+      input.setRangeText(markdown, input.selectionStart, input.selectionEnd, 'end');
+      input.focus();
+      return true;
+    },
+  };
 }
 
 async function admin(signal) {
@@ -361,7 +284,7 @@ function login(page, signal, note) {
   password.required = true;
   const submit = element('button', 'button button--primary', '登录');
   submit.type = 'submit';
-  form.append(panelHeading('03 / THE STUDIO', '写作后台', '登录后可以编辑草稿、实时预览 Markdown 和发布文章。'), messages, username, field('后台密码', password), submit);
+  form.append(panelHeading('03 / THE STUDIO', '写作后台', '登录后可以直接排版、保存草稿和发布文章。'), messages, username, field('后台密码', password), submit);
   page.replaceChildren(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -444,7 +367,7 @@ function attachmentMarkdown(asset) {
   return `${asset.type.startsWith('image/') ? '!' : ''}[${label}](/media/${encodeURIComponent(asset.key)})`;
 }
 
-function attachmentLibrary(bodyInput, signal, handleFailure) {
+function attachmentLibrary(writer, signal, handleFailure) {
   const panel = element('details', 'attachment-library');
   const content = element('div', 'attachment-content');
   const toolbar = element('div', 'attachment-toolbar');
@@ -481,18 +404,9 @@ function attachmentLibrary(bodyInput, signal, handleFailure) {
     for (const control of results.querySelectorAll('[data-attachment-action]')) control.disabled = busy;
   }
   function insert(asset) {
-    if (!active() || bodyInput.readOnly) return;
-    const start = bodyInput.selectionStart;
-    const end = bodyInput.selectionEnd;
-    const text = attachmentMarkdown(asset);
-    const spacer = start > 0 && /[!\\]/.test(bodyInput.value[start - 1]) ? ' ' : '';
-    if (bodyInput.value.length - (end - start) + spacer.length + text.length > bodyInput.maxLength) {
-      announce('插入附件会超出正文长度上限。', 'error');
-      return;
+    if (active() && !writer.insertAttachment(asset, attachmentMarkdown(asset))) {
+      announce('当前位置无法插入附件，或正文已达长度上限。', 'error');
     }
-    bodyInput.setRangeText(spacer + text, start, end, 'end');
-    bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    bodyInput.focus();
   }
   function render() {
     if (!attachments.length) {
@@ -659,6 +573,8 @@ function attachmentLibrary(bodyInput, signal, handleFailure) {
 
 
 async function dashboard(page, signal) {
+  const { default: writing } = await import('/writing-editor.bundle.js').catch(() => ({}));
+  if (signal.aborted) return;
   const top = element('div', 'admin-top');
   const messages = element('div');
   const layout = element('div', 'admin-layout');
@@ -785,16 +701,10 @@ async function dashboard(page, signal) {
     summaryInput.rows = 2;
     summaryInput.maxLength = 300;
     summaryInput.value = saved?.summary ?? '';
-    const bodyInput = element('textarea', 'markdown-input');
-    bodyInput.id = 'article-body';
-    bodyInput.rows = 12;
-    bodyInput.maxLength = 50000;
-    bodyInput.value = saved?.body ?? '';
+    const body = saved?.body ?? '';
+    const writer = writing?.createWritingEditor(body, { signal: controller.signal }) ?? sourceWriter(body);
     const controls = element('div', 'editor-actions');
-    const preview = liveMarkdownPreview(bodyInput, controller.signal, handleFailure);
-    const writing = element('div', 'editor-writing');
-    writing.append(field('正文（Markdown）', bodyInput, '保留 Markdown 原文，输入后自动更新预览。'), preview.panel);
-    function content() { return { title: titleInput.value, summary: summaryInput.value, body: bodyInput.value }; }
+    function content() { return { title: titleInput.value, summary: summaryInput.value, body: writer.value() }; }
     hasChanges = () => {
       const fields = content();
       return Object.keys(fields).some((key) => fields[key] !== (saved?.[key] ?? ''));
@@ -805,17 +715,18 @@ async function dashboard(page, signal) {
     }
     async function save(status) {
       if (saving || !form.reportValidity()) return;
-      if (status === 'published' && !bodyInput.value.trim()) {
+      const fields = content();
+      if (status === 'published' && !fields.body.trim()) {
         formMessages.replaceChildren(notice('发布前，请填写正文。', 'error'));
-        bodyInput.focus();
+        writer.focus();
         return;
       }
       if (status === 'draft' && saved?.status === 'published' && !window.confirm('转为草稿后，读者将无法访问这篇文章。确定继续吗？')) return;
-      const fields = content();
       saving = true;
       logout.disabled = true;
       draft.disabled = publish.disabled = true;
-      for (const input of [titleInput, summaryInput, bodyInput]) input.readOnly = true;
+      titleInput.readOnly = summaryInput.readOnly = true;
+      writer.setReadOnly(true);
       formMessages.replaceChildren(notice('正在保存…'));
       try {
         const path = saved ? `/api/admin/articles/${encodeURIComponent(saved.id)}` : "/api/admin/articles";
@@ -825,10 +736,7 @@ async function dashboard(page, signal) {
         selectedId = String(saved.id);
         titleInput.value = saved.title;
         summaryInput.value = saved.summary;
-        if (bodyInput.value !== saved.body) {
-          bodyInput.value = saved.body;
-          preview.schedule(true);
-        }
+        writer.setValue(saved.body);
         head.querySelector('h2').textContent = '编辑文章';
         updateButtons();
         showSavedState();
@@ -840,7 +748,8 @@ async function dashboard(page, signal) {
         saving = false;
         logout.disabled = false;
         draft.disabled = publish.disabled = false;
-        for (const input of [titleInput, summaryInput, bodyInput]) input.readOnly = false;
+        titleInput.readOnly = summaryInput.readOnly = false;
+        if (!controller.signal.aborted) writer.setReadOnly(false);
       }
     }
     const draft = action('保存草稿', () => void save('draft'));
@@ -850,16 +759,14 @@ async function dashboard(page, signal) {
     updateButtons();
     form.append(
       field('标题（必填）', titleInput), field('摘要', summaryInput, '用于首页文章卡片。'),
-      markdownGuide(), writing,
-      attachmentLibrary(bodyInput, controller.signal, handleFailure),
+      writer.panel, attachmentLibrary(writer, controller.signal, handleFailure),
       controls, formMessages,
     );
     editor.replaceChildren(head, form);
-    preview.schedule(true);
     if (freshFocus) titleInput.focus();
   }
 
-  top.append(panelHeading('03 / THE STUDIO', '写作后台', '边写 Markdown，边看排版，再发布到纸间。'), logout);
+  top.append(panelHeading('03 / THE STUDIO', '写作后台', '直接在正文里排版，文章仍以 Markdown 保存。'), logout);
   sidebarHead.append(element('h2', '', '文章'), action('新建', () => {
     if (!saving && confirmLeaving()) {
       displayEditor(null, true);
