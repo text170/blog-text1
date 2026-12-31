@@ -88,7 +88,7 @@ npm.cmd run build:pages
 git status --short
 ```
 
-`stage:pages` 仅从本地存储复制指定已发布文章及正文实际引用的附件，不会自动提交。请核对 `pages-content/`，再将确认可公开的文件提交到 Git 并推送。若要撤下静态文章，移除它的快照和不再引用的附件后重新部署；本地撤回不会自动修改 Pages，已提交的文件也可能仍保留在 Git 历史中。
+`stage:pages` 仅从本地读取指定的公开文章，并从当前附件库复制正文实际引用的附件（启用 COS 时将下载这些文件），不会自动提交。请核对 `pages-content/`，再将确认可公开的文件提交到 Git 并推送。若要撤下静态文章，移除它的快照和不再引用的附件后重新部署；本地撤回不会自动修改 Pages，已提交的文件也可能仍保留在 Git 历史中。
 
 ## 附件上传与管理
 
@@ -96,7 +96,38 @@ git status --short
 - 打开本地写作后台，在正文下方展开「附件库 · 上传与复用」。支持批量上传 JPEG、PNG、WebP、GIF、PDF 和 ZIP，单文件上限 10 MiB，并由服务端检查文件签名。
 - 默认在浏览器中尝试压缩 JPEG/PNG：最长边缩至 1920 像素以内并转为 WebP，仅在变小且压缩成功时使用新文件，也可取消勾选。GIF、动画 PNG、WebP、PDF 和 ZIP 保留原样。
 - 可以把图片或下载链接插入正文光标位置。勾选附件可打包下载 ZIP（最多 20 个、总计 50 MiB）；现有压缩文件直接打包，不做重复压缩。ZIP 使用 MIT 许可的 [fflate](https://github.com/101arrowz/fflate)，文件签名检查使用 MIT 许可的 [file-type](https://github.com/sindresorhus/file-type)。
-- 附件上传后先留在本地 `BLOG_DATA_DIR` 的 `attachments/`，普通账号的附件按账号 ID 分目录保存，管理员原有附件位置不变。文章发布后，读者通过文章的可见范围访问其附件。删除前须从所有文章（包括草稿）中移除引用并保存。备份时请包含该目录。
+- 附件默认保存在本地 `BLOG_DATA_DIR` 的 `attachments/`，普通账号的附件按账号 ID 分目录保存，管理员原有附件位置不变。文章发布后，读者通过文章的可见范围访问其附件。删除前须从所有文章（包括草稿）中移除引用并保存。备份时请包含该目录。
+
+### 单独把附件存到腾讯云 COS
+
+设置 `BLOG_STORAGE=local` 并单独切换 `BLOG_ATTACHMENT_STORAGE`，可以只将文章附件保存到 COS。账号、文章、心情记录和首页「对象存储」中的个人文件仍保留在本机。直接嵌入 Markdown 的小图和外链保持原样。
+
+1. 在 [COS 控制台](https://console.cloud.tencent.com/cos/bucket) 新建私有读写桶，建议单独为附件建桶。需要迁移旧文件时，先使用从未开启版本控制的空桶。腾讯云的[同名防覆盖请求头](https://cloud.tencent.com/document/product/436/7749)在启用版本控制时无效，迁移工具会在写入前检查这一点。
+2. 给专用 CAM 身份授权。桶级 `cos:GetBucket` 仅允许列举 `blog/attachments/` 下的前缀。对象级 `cos:HeadObject`、`cos:GetObject`、`cos:PutObject` 和 `cos:DeleteObject` 只授予 `blog/attachments/*`。迁移写入期间另需桶级 `cos:GetBucketVersioning`。自定义前缀时同步修改权限。该目录由博客独占，请勿手动替换对象。无需开放公有读写或给浏览器配置 COS 密钥。
+3. 在项目根目录的 `.env` 里修改对应项，保留原有登录和密码设置。用真实桶名、地域和密钥替换以下示例值，密钥只留在本机。已有 `COS_BUCKET`、`COS_REGION` 时，附件的桶名和地域可分别省略。两项专用密钥都省略时复用 `COS_SECRET_ID`、`COS_SECRET_KEY`。同桶时，文章目录和附件目录不能重叠。
+
+```dotenv
+BLOG_STORAGE=local
+BLOG_ATTACHMENT_STORAGE=local
+ATTACHMENT_COS_BUCKET=blog-media-1250000000
+ATTACHMENT_COS_REGION=ap-guangzhou
+ATTACHMENT_COS_PREFIX=blog/attachments/
+ATTACHMENT_COS_SECRET_ID=
+ATTACHMENT_COS_SECRET_KEY=
+```
+
+**有旧附件时先迁移。** 备份数据，停止博客以暂停写入。在 Windows 的 `D:\1-zyz\kk` 打开 PowerShell，先执行第一条命令，核对数量和大小。第二条命令才会把所有账号的附件（包括草稿、私密文章和未引用的文件）上传到私有桶。没有旧附件时可跳过。
+
+```powershell
+npm.cmd run attachments:migrate
+npm.cmd run attachments:migrate -- --apply
+```
+
+迁移保留作者目录、文件名、时间和原有链接。每个对象会读回核对，遇到同名且不同的对象会中止。已成功上传的相同对象会在重试时跳过。脚本不会删除或修改本地原件。
+
+**启用和验证。** 迁移成功或没有旧附件后，将 `BLOG_ATTACHMENT_STORAGE` 改为 `cos`，再运行 `Start-Blog.cmd`。登录「写文章」并展开「附件库」，确认显示「附件存放在腾讯云 COS」。上传一张小图并插入草稿，验证预览、发布和撤回。服务通过 HTTPS 访问私有桶，浏览器继续使用站内 `/media/…` 链接，由博客检查阅读权限。COS 不可用时会报错，不会悄悄改写到本地。
+
+切换开关只改变当前读写位置，不会自动合并两个位置的文件。回退到 `local` 后只能读取本地已有的附件，云端新增的附件请先另行备份。备份 COS 时请同时保留对象的自定义元数据，本地还要备份账号和文章所在的数据目录。
 
 ## 对象存储管理系统（测试分支）
 
@@ -116,7 +147,7 @@ git status --short
 | `COS_SECRET_ID` / `COS_SECRET_KEY` | 专用子账号访问密钥，留在服务端 |
 | `COS_PREFIX` | 博客专用对象前缀，默认 `blog/articles/` |
 
-按最小权限配置：应用需要在桶中列举指定前缀，并读取、写入其中的对象（`cos:GetBucket`、`cos:GetObject`、`cos:PutObject`）。建议开启 COS 对象版本控制并设定生命周期。文章以单篇 JSON 存储；COS 模式不会导入本地数据或自动创建示例文章，切换前请备份本地 `data/`。附件仍保存在 `BLOG_DATA_DIR`，不会自动上传 COS；若运行常驻服务，请使用持久卷，且不要让多个独立实例同时写入。
+按最小权限配置：应用需要在桶中列举指定前缀，并读取、写入其中的对象（`cos:GetBucket`、`cos:GetObject`、`cos:PutObject`）。建议开启 COS 对象版本控制并设定生命周期。文章以单篇 JSON 存储；COS 模式不会导入本地数据或自动创建示例文章，切换前请备份本地 `data/`。文章附件由 `BLOG_ATTACHMENT_STORAGE` 独立控制。运行常驻服务时请给本地数据目录挂载持久卷，并保持单实例写入。
 
 ## 公网部署（Docker Compose + Caddy）
 
