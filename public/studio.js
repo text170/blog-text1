@@ -234,6 +234,10 @@ export function mountStudio(signal, ui) {
   function attachmentLibrary(writer, signal, handleFailure, authorHeaders) {
     const panel = element('details', 'attachment-library');
     const content = element('div', 'attachment-content');
+    const storage = element('strong');
+    storage.setAttribute('aria-live', 'polite');
+    const hint = element('p', 'attachment-hint');
+    hint.append(storage, '可选择多个 JPG、JPEG、PNG、WebP、GIF、PDF、ZIP 文件，每个上传文件最多 10 MiB；ZIP 打包最多 20 个附件、总计 50 MiB。');
     const toolbar = element('div', 'attachment-toolbar');
     const messages = element('div', 'attachment-messages');
     const results = element('div', 'attachment-results');
@@ -333,15 +337,19 @@ export function mountStudio(signal, ui) {
     }
     function refreshList() {
       return run(async () => {
+        loaded = false;
+        storage.textContent = '';
         announce('正在载入附件库…');
         const result = await api(attachmentPath, signal, 'GET', undefined, authorHeaders);
         if (!active()) return;
         attachments = result.attachments;
         const available = new Set(attachments.map(({ key }) => key));
         for (const key of selection) if (!available.has(key)) selection.delete(key);
-        loaded = true;
         messages.replaceChildren();
         render();
+        if (result.storage === 'cos') storage.textContent = '附件存放在腾讯云 COS。';
+        if (result.storage === 'local') storage.textContent = '附件存放在本机。';
+        loaded = true;
       }, '无法载入附件库', refreshList);
     }
     function remove(asset) {
@@ -414,10 +422,7 @@ export function mountStudio(signal, ui) {
       announce('ZIP 下载已开始。', 'good');
     }, '无法下载 ZIP'));
     toolbar.append(files, refresh, archive);
-    content.append(
-      element('p', 'attachment-hint', '可选择多个 JPG、JPEG、PNG、WebP、GIF、PDF、ZIP 文件，每个上传文件最多 10 MiB；ZIP 打包最多 20 个附件、总计 50 MiB。'),
-      toolbar, optimizeLabel, stats, messages, results,
-    );
+    content.append(hint, toolbar, optimizeLabel, stats, messages, results);
     const summary = element('summary', '', '附件库');
     summary.prepend(icon('M20 11l-8 8a6 6 0 0 1-8.5-8.5L11 3a4 4 0 0 1 5.7 5.7l-7.6 7.6a2 2 0 0 1-2.8-2.8L14 6'));
     summary.append(element('span', '', '上传与复用'), icon(chevron));

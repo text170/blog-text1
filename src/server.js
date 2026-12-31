@@ -14,7 +14,8 @@ const { moods } = require("./moods");
 const { createSocial } = require("./social");
 const { createObjectRouter } = require("./objects/router");
 const { validImageSource } = require("./image-source");
-const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
+const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentProvider } = require("./attachments");
+const { CosAttachmentError } = require("./cos-attachments");
 
 const publicDir = path.join(__dirname, "..", "public");
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -89,7 +90,7 @@ function articleInput(input, previous) {
   return { title: title.trim(), summary: summary.trim(), body, status, mood, visibility };
 }
 
-async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false } = {}) {
+async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false, attachmentClient } = {}) {
   const production = env.NODE_ENV === "production";
   const password = env.BLOG_ADMIN_PASSWORD_HASH ? "" : env.BLOG_ADMIN_PASSWORD ?? "";
   const allowShortLocalPassword = !production && listenHost === "127.0.0.1"
@@ -102,6 +103,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     throw new Error("公网部署前必须配置 BLOG_ADMIN_PASSWORD_HASH 或 BLOG_ADMIN_PASSWORD。");
   }
   const app = express();
+  const attachments = createAttachmentProvider(env, attachmentClient);
   const store = injectedStorage ?? await createStorage(env);
   const articleIndex = createArticleIndex(store, mediaReferences);
   const auth = await createAuth(env, production || secureCookies);
@@ -159,7 +161,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     const index = await articleIndex.read();
     const source = index.mediaAccess.get(key);
     if (!await readable(req, source)) return fail(res, 404, "未找到该附件。");
-    const file = await createAttachmentStore(env, source.authorId).read(key);
+    const file = await attachments.forOwner(source.authorId).read(key);
     // A withdrawal can finish while the file is being read.
     if (!articleIndex.isCurrent(index) || !index.media.get(key)) {
       const latest = (await articleIndex.read()).mediaAccess.get(key);
@@ -230,7 +232,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     if (expected !== undefined && expected !== encodeURIComponent(req.blogUser.username)) {
       return fail(res, 409, "登录账号已切换，请刷新页面后再写作。");
     }
-    req.attachments = createAttachmentStore(env, accountId(req.blogUser));
+    req.attachments = attachments.forOwner(accountId(req.blogUser));
     next();
   });
   writer.post("/attachments", (req, res, next) => {
@@ -250,7 +252,9 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   writer.use(jsonWrite);
   writer.get("/moods", (_req, res) => res.json({ moods }));
 
-  writer.get("/attachments", async (req, res) => res.json({ attachments: await req.attachments.list() }));
+  writer.get("/attachments", async (req, res) => res.json({
+    storage: attachments.mode, attachments: await req.attachments.list(),
+  }));
   writer.post("/attachments/archive", async (req, res) => {
     const { keys } = req.body ?? {};
     if (!Array.isArray(keys) || !keys.length || keys.length > 20
@@ -363,6 +367,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {
     if (res.headersSent) return next(err);
+    if (err instanceof CosAttachmentError) return fail(res, 502, err.message);
     if (err.type === "entity.too.large") return fail(res, 413, "请求内容过大。");
     if (err.status === 415) return fail(res, 415, "不支持此请求编码。");
     if (err.status === 400) return fail(res, 400, "请求格式不正确。");

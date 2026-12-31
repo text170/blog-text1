@@ -2,31 +2,24 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
-const attachmentKey = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.](?:jpg|png|webp|gif|pdf|zip)$/;
-const imageTypes = /[.](?:jpg|png|webp|gif)$/;
-const maxFileSize = 10 * 1024 * 1024;
-const types = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", pdf: "application/pdf", zip: "application/zip" };
+const { attachmentKey, imageTypes, maxFileSize, types, inspectUpload, validateOwner } = require("./attachment-format");
+const { createCosAttachments } = require("./cos-attachments");
 
-async function inspectUpload(filename, body) {
-  if (typeof filename !== "string" || !Buffer.isBuffer(body) || !body.length || body.length > maxFileSize) return null;
-  const safe = filename.normalize("NFC").replace(/[\\\/:*?"<>|\p{C}]/gu, "_").trim();
-  const match = /[.]([a-z]{2,5})$/i.exec(safe);
-  if (!match) return null;
-  const name = `${Array.from(safe.slice(0, match.index)).slice(0, 140).join("") || "attachment"}${match[0]}`;
-  const suffix = match[1].toLowerCase();
-  const extension = suffix === "jpeg" ? "jpg" : suffix;
-  if (!extension || !Object.hasOwn(types, extension)) return null;
-  const { fileTypeFromBuffer } = await import("file-type");
-  const detected = await fileTypeFromBuffer(body).catch(() => null);
-  if (detected?.ext !== extension || detected.mime !== types[extension]) return null;
-  return { name, extension, size: body.length, type: types[extension] };
+function createAttachmentProvider(env = process.env, client) {
+  const mode = env.BLOG_ATTACHMENT_STORAGE?.trim().toLowerCase() || "local";
+  if (!["local", "cos"].includes(mode)) throw new Error("BLOG_ATTACHMENT_STORAGE 只能设置为 local 或 cos。");
+  const forOwner = mode === "cos" ? createCosAttachments(env, client) : (ownerId = "admin") => {
+    validateOwner(ownerId);
+    return createLocalAttachmentStore(env, ownerId);
+  };
+  return { mode, forOwner };
 }
 
-function createAttachmentStore(env = process.env, ownerId = "admin") {
-  if (ownerId !== "admin" && (typeof ownerId !== "string" ||
-      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ownerId))) {
-    throw new TypeError("Invalid attachment owner");
-  }
+function createAttachmentStore(env, ownerId) {
+  return createAttachmentProvider(env).forOwner(ownerId);
+}
+
+function createLocalAttachmentStore(env, ownerId) {
   // Preserve legacy media paths while isolating each member's uploads.
   const base = path.resolve(env.BLOG_DATA_DIR || "./data", "attachments");
   const root = ownerId === "admin" ? base : path.join(base, ownerId);
@@ -93,4 +86,4 @@ function createAttachmentStore(env = process.env, ownerId = "admin") {
   };
 }
 
-module.exports = { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore };
+module.exports = { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore, createAttachmentProvider };
