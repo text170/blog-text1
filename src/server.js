@@ -4,6 +4,7 @@ const path = require("node:path");
 const { marked } = require("marked");
 const sanitize = require("sanitize-html");
 const { zipSync } = require("fflate");
+const { startBlog } = require("./transport");
 const { createStorage } = require("./storage");
 const { createArticleIndex, publicArticle } = require("./article-index");
 const { buildFeed } = require("./feed");
@@ -83,7 +84,7 @@ function articleInput(input) {
   return { title: title.trim(), summary: summary.trim(), body, status };
 }
 
-async function createApp(env = process.env, injectedStorage, { listenHost } = {}) {
+async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false } = {}) {
   const production = env.NODE_ENV === "production";
   const password = env.BLOG_ADMIN_PASSWORD ?? "";
   const allowShortLocalPassword = !production && listenHost === "127.0.0.1"
@@ -99,8 +100,8 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   const articleIndex = createArticleIndex(store, mediaReferences);
   const attachments = createAttachmentStore(env);
   const passwordHash = password ? digest(password) : null;
-  const cookieName = production ? "__Host-blog_session" : "blog_session";
-  const cookieOptions = { httpOnly: true, sameSite: "strict", secure: production, path: "/" };
+  const cookieName = production || secureCookies ? "__Host-blog_session" : "blog_session";
+  const cookieOptions = { httpOnly: true, sameSite: "strict", secure: production || secureCookies, path: "/" };
   const sessions = new Map();
   let loginCount = 0;
   let loginReset = 0;
@@ -134,6 +135,14 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   }
 
   app.disable("x-powered-by");
+  if (production) {
+    if (env.BLOG_TRUST_PROXY === "true") app.set("trust proxy", 1);
+    app.use((req, res, next) => {
+      if (!req.secure) return fail(res, 403, "仅接受 HTTPS 请求。");
+      res.set("Strict-Transport-Security", "max-age=31536000");
+      next();
+    });
+  }
   app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
@@ -174,7 +183,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   });
 
   app.get("/feed.xml", async (req, res) => {
-    const base = env.BLOG_DOMAIN ? `https://${env.BLOG_DOMAIN}/` : `http://127.0.0.1:${req.socket.localPort}/`;
+    const base = env.BLOG_DOMAIN ? `https://${env.BLOG_DOMAIN}/` : `${req.protocol}://127.0.0.1:${req.socket.localPort}/`;
     const entries = (await articleIndex.read()).published;
     res.set("Cache-Control", "no-cache").type("application/atom+xml").send(buildFeed(entries, base));
   });
@@ -369,17 +378,18 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
 
 if (require.main === module) {
   const host = process.env.HOST || "127.0.0.1";
-  const port = Number(process.env.PORT || 3000);
-  createApp(process.env, undefined, { listenHost: host }).then((app) => {
-    const server = app.listen(port, host, () => console.log(`Blog: http://${host}:${server.address().port}`));
-    server.on("error", (err) => {
-      console.error(`无法监听 ${host}:${port} (${err.code ?? err.name})`);
+  createApp(process.env, undefined, { listenHost: host, secureCookies: true })
+    .then(app => startBlog(app, process.env))
+    .then(({ origin, fingerprint }) => {
+      if (origin) {
+        console.log(`本机博客 ${origin}/`);
+        console.log(`本机证书 SHA-256 ${fingerprint}`);
+      } else console.log("博客已在 HTTPS 代理后启动。");
+    })
+    .catch(err => {
+      console.error(err.message);
       process.exitCode = 1;
     });
-  }).catch((err) => {
-    console.error(err.message);
-    process.exitCode = 1;
-  });
 }
 
 module.exports = { createApp, renderMarkdown, publicArticle };

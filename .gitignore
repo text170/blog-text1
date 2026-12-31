@@ -9,3 +9,5 @@ coverage/
 dist-pages/
 public/writing-editor.bundle.js
 npm-debug.log*
+.local-tls/
+.local-tls-*/
