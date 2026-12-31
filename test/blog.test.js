@@ -106,6 +106,17 @@ test("production refuses to start without a password", async () => {
   await assert.rejects(createApp({ ...env, NODE_ENV: "production", BLOG_ADMIN_PASSWORD: "" }), /BLOG_ADMIN_PASSWORD/);
 });
 
+test("short passwords require explicit opt-in and a non-production loopback listener", async () => {
+  const short = { ...env, BLOG_ADMIN_PASSWORD: "test42" };
+  const local = { listenHost: "127.0.0.1" };
+  const optedIn = { ...short, BLOG_ALLOW_SHORT_LOCAL_PASSWORD: "true" };
+  await assert.rejects(createApp(short, {}, local), /12–1024/);
+  await assert.rejects(createApp(optedIn, {}, { listenHost: "0.0.0.0" }), /12–1024/);
+  await assert.rejects(createApp(optedIn, {}), /12–1024/);
+  await assert.rejects(createApp({ ...optedIn, NODE_ENV: "production" }, {}, local), /12–1024/);
+  assert.equal(typeof await createApp(optedIn, {}, local), "function");
+});
+
 test("attachments stay private until publication, can be archived, and cannot be deleted while referenced", async () => {
   const login = await send("/api/admin/login", "POST", { password: env.BLOG_ADMIN_PASSWORD });
   const cookie = login.headers.get("set-cookie").split(";", 1)[0];

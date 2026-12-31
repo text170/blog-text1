@@ -76,18 +76,20 @@ function articleInput(input) {
   return { title: title.trim(), summary: summary.trim(), body, status };
 }
 
-async function createApp(env = process.env, injectedStorage) {
-  const app = express();
-  const store = injectedStorage ?? await createStorage(env);
-  const attachments = createAttachmentStore(env);
+async function createApp(env = process.env, injectedStorage, { listenHost } = {}) {
   const production = env.NODE_ENV === "production";
   const password = env.BLOG_ADMIN_PASSWORD ?? "";
-  if (password && (password.length < 12 || password.length > 1024)) {
+  const allowShortLocalPassword = !production && listenHost === "127.0.0.1"
+    && env.BLOG_ALLOW_SHORT_LOCAL_PASSWORD === "true";
+  if (password.length > 1024 || (password && password.length < 12 && !allowShortLocalPassword)) {
     throw new Error("BLOG_ADMIN_PASSWORD 需要 12–1024 个字符。");
   }
   if (production && !password) {
     throw new Error("公网部署前必须设置 BLOG_ADMIN_PASSWORD。");
   }
+  const app = express();
+  const store = injectedStorage ?? await createStorage(env);
+  const attachments = createAttachmentStore(env);
   const passwordHash = password ? digest(password) : null;
   const cookieName = production ? "__Host-blog_session" : "blog_session";
   const cookieOptions = { httpOnly: true, sameSite: "strict", secure: production, path: "/" };
@@ -332,7 +334,7 @@ async function createApp(env = process.env, injectedStorage) {
 if (require.main === module) {
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT || 3000);
-  createApp().then((app) => {
+  createApp(process.env, undefined, { listenHost: host }).then((app) => {
     const server = app.listen(port, host, () => console.log(`Blog: http://${host}:${server.address().port}`));
     server.on("error", (err) => {
       console.error(`无法监听 ${host}:${port} (${err.code ?? err.name})`);
