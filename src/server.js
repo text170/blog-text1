@@ -5,6 +5,7 @@ const { marked } = require("marked");
 const sanitize = require("sanitize-html");
 const { zipSync } = require("fflate");
 const { createStorage } = require("./storage");
+const { createArticleIndex, publicArticle } = require("./article-index");
 const { validImageSource } = require("./image-source");
 const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentStore } = require("./attachments");
 
@@ -63,12 +64,10 @@ function renderMarkdown(body, { mediaUrl = localMediaUrl } = {}) {
 
 function mediaReferences(body) {
   const keys = new Set();
+  // A local URL can also be spelled with HTML entities, e.g. /m&#101;dia/.
+  if (!body.includes("media") && !body.includes("&")) return keys;
   renderMarkdown(body, { mediaUrl(key) { keys.add(key); return localMediaUrl(key); } });
   return keys;
-}
-
-function publicArticle({ id, title, summary, publishedAt, updatedAt }) {
-  return { id, title, summary, publishedAt, updatedAt };
 }
 
 function articleInput(input) {
@@ -95,6 +94,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   }
   const app = express();
   const store = injectedStorage ?? await createStorage(env);
+  const articleIndex = createArticleIndex(store, mediaReferences);
   const attachments = createAttachmentStore(env);
   const passwordHash = password ? digest(password) : null;
   const cookieName = production ? "__Host-blog_session" : "blog_session";
@@ -142,21 +142,24 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   });
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
 
-  async function sendAttachment(key, res, download = false) {
-    const file = attachmentKey.test(key) ? await attachments.read(key) : null;
+  function sendAttachment(file, res, download = false) {
     if (!file) return fail(res, 404, "未找到该附件。");
-    if (download || !imageTypes.test(key)) res.attachment(file.attachment.name);
+    if (download || !imageTypes.test(file.attachment.key)) res.attachment(file.attachment.name);
     return res.type(file.attachment.type).send(file.body);
   }
 
   app.get("/media/:key", async (req, res) => {
     res.set("Cache-Control", "no-store");
     const { key } = req.params;
-    if (!attachmentKey.test(key) || !(await store.list()).some((article) =>
-      article.status === "published" && mediaReferences(article.body).has(key))) {
+    if (!attachmentKey.test(key)) return fail(res, 404, "未找到该附件。");
+    const index = await articleIndex.read();
+    if (!index.media.get(key)) return fail(res, 404, "未找到该附件。");
+    const file = await attachments.read(key);
+    // A withdrawal can finish while the file is being read.
+    if (!articleIndex.isCurrent(index) && !(await articleIndex.read()).media.get(key)) {
       return fail(res, 404, "未找到该附件。");
     }
-    return sendAttachment(key, res);
+    return sendAttachment(file, res);
   });
 
   app.use("/api/articles", (_req, res, next) => {
@@ -165,9 +168,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   });
 
   app.get("/api/articles", async (_req, res) => {
-    const articles = (await store.list()).filter((article) => article.status === "published")
-      .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)).map(publicArticle);
-    res.json({ articles });
+    res.json({ articles: (await articleIndex.read()).published });
   });
 
   app.get("/api/articles/:id", async (req, res) => {
@@ -265,11 +266,17 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
       archiving = false;
     }
   });
-  admin.get("/attachments/:key", (req, res) => sendAttachment(req.params.key, res, req.query.download === "1"));
+  admin.get("/attachments/:key", async (req, res) => {
+    const { key } = req.params;
+    const file = attachmentKey.test(key) ? await attachments.read(key) : null;
+    return sendAttachment(file, res, req.query.download === "1");
+  });
   admin.delete("/attachments/:key", (req, res) => serializeMediaChange(async () => {
     const { key } = req.params;
     if (!attachmentKey.test(key) || !(await attachments.get(key))) return fail(res, 404, "未找到该附件。");
-    if ((await store.list()).some((article) => mediaReferences(article.body).has(key))) {
+    // Check even out-of-process edits before an irreversible removal.
+    articleIndex.invalidate();
+    if ((await articleIndex.read()).media.has(key)) {
       return fail(res, 409, "仍有文章引用此附件。请先移除引用并保存文章。");
     }
     await attachments.remove(key);
@@ -277,9 +284,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   }));
 
   admin.get("/articles", async (_req, res) => {
-    const articles = (await store.list()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(({ body: _body, ...article }) => article);
-    res.json({ articles });
+    res.json({ articles: (await articleIndex.read()).admin });
   });
   admin.get("/articles/:id", async (req, res) => {
     const article = uuidPattern.test(req.params.id) ? await store.get(req.params.id) : null;
@@ -310,7 +315,12 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
       for (const key of mediaReferences(input.body)) {
         if (!(await attachments.get(key))) return fail(res, 400, "正文引用了不存在的附件，请移除链接或重新上传。");
       }
-      await store.save(article);
+      try {
+        await store.save(article);
+      } finally {
+        // A failed network response can still mean COS committed the write.
+        articleIndex.invalidate();
+      }
       return res.status(previous ? 200 : 201).json({ article });
     });
   }
@@ -323,8 +333,16 @@ async function createApp(env = process.env, injectedStorage, { listenHost } = {}
   });
 
   app.use("/api", (_req, res) => fail(res, 404, "未找到该接口。"));
-  app.use(express.static(publicDir, { index: false }));
-  app.get(["/", "/admin", "/articles/:id"], (_req, res) => res.sendFile(path.join(publicDir, "index.html")));
+  app.use(express.static(publicDir, {
+    index: false,
+    etag: true,
+    setHeaders(res, file) {
+      // Assets use stable filenames. Revalidate scripts and styles on deployment.
+      res.setHeader("Cache-Control", file.endsWith(".woff2") ? "public, max-age=2592000" : "no-cache");
+    },
+  }));
+  app.get(["/", "/admin", "/articles/:id"], (_req, res) =>
+    res.set("Cache-Control", "no-cache").sendFile(path.join(publicDir, "index.html")));
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {
     if (res.headersSent) return next(err);
