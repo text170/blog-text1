@@ -14,7 +14,8 @@ const { moods } = require("./moods");
 const { createSocial } = require("./social");
 const { createObjectRouter } = require("./objects/router");
 const { validImageSource } = require("./image-source");
-const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentProvider } = require("./attachments");
+const { attachmentKey, imageTypes, maxFileSize, inspectUpload } = require("./attachments");
+const { createAttachmentLibrary, StorageSettingError } = require("./attachment-library");
 const { CosAttachmentError } = require("./cos-attachments");
 
 const publicDir = path.join(__dirname, "..", "public");
@@ -90,7 +91,7 @@ function articleInput(input, previous) {
   return { title: title.trim(), summary: summary.trim(), body, status, mood, visibility };
 }
 
-async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false, attachmentClient } = {}) {
+async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false, attachmentClient, objectClient } = {}) {
   const production = env.NODE_ENV === "production";
   const password = env.BLOG_ADMIN_PASSWORD_HASH ? "" : env.BLOG_ADMIN_PASSWORD ?? "";
   const allowShortLocalPassword = !production && listenHost === "127.0.0.1"
@@ -103,7 +104,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     throw new Error("公网部署前必须配置 BLOG_ADMIN_PASSWORD_HASH 或 BLOG_ADMIN_PASSWORD。");
   }
   const app = express();
-  const attachments = createAttachmentProvider(env, attachmentClient);
+  const attachments = await createAttachmentLibrary(env, attachmentClient);
   const store = injectedStorage ?? await createStorage(env);
   const articleIndex = createArticleIndex(store, mediaReferences);
   const auth = await createAuth(env, production || secureCookies);
@@ -203,11 +204,11 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     res.json({ article: { ...publicArticle(article), html: renderMarkdown(article.body) } });
   });
 
-  const objects = createObjectRouter(env);
+  const objects = createObjectRouter(env, objectClient);
   app.use("/api/auth", auth.router);
   app.use("/api/social", privateResponse, auth.requireUser, social.router);
   app.use("/api/moods", privateResponse, auth.requireUser, createMoodRouter(env, social));
-  app.use("/api/objects", privateResponse, auth.requireUser, objects);
+  app.use("/api/objects", privateResponse, adminOnly, objects);
   const admin = express.Router();
   app.use("/api/admin", privateResponse, admin);
   admin.use("/objects", adminOnly, objects);
@@ -222,6 +223,15 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   admin.get("/session", auth.adminSession);
   admin.post("/login", jsonWrite, auth.adminLogin);
   admin.post("/logout", jsonWrite, auth.adminLogout);
+  admin.get("/attachment-storage", adminOnly, (_req, res) => res.json(attachments.settings()));
+  admin.put("/attachment-storage", adminOnly, jsonWrite, (req, res) => serializeMediaChange(async () => {
+    if (!["local", "cos"].includes(req.body?.mode) || Object.keys(req.body).length !== 1) {
+      return fail(res, 400, "请选择服务器本地或腾讯云 COS。");
+    }
+    const stillAdmin = () => auth.current(req) === req.blogUser;
+    if (!stillAdmin()) return fail(res, 401, "请重新登录。");
+    return res.json(await attachments.select(req.body.mode, stillAdmin));
+  }));
 
   // The legacy admin endpoints and the member studio share one owner-scoped router.
   const writer = express.Router();
@@ -252,9 +262,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   writer.use(jsonWrite);
   writer.get("/moods", (_req, res) => res.json({ moods }));
 
-  writer.get("/attachments", async (req, res) => res.json({
-    storage: attachments.mode, attachments: await req.attachments.list(),
-  }));
+  writer.get("/attachments", async (req, res) => res.json(await req.attachments.listing()));
   writer.post("/attachments/archive", async (req, res) => {
     const { keys } = req.body ?? {};
     if (!Array.isArray(keys) || !keys.length || keys.length > 20
@@ -367,6 +375,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {
     if (res.headersSent) return next(err);
+    if (err instanceof StorageSettingError) return fail(res, 409, err.message);
     if (err instanceof CosAttachmentError) return fail(res, 502, err.message);
     if (err.type === "entity.too.large") return fail(res, 413, "请求内容过大。");
     if (err.status === 415) return fail(res, 415, "不支持此请求编码。");

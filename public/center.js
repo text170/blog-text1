@@ -4,7 +4,7 @@ import { bindSecurity } from './security.js';
 export function mountCenter(signal, ui) {
   return mountAccount(signal, ui, {
     label: '账号中心', eyebrow: 'ACCOUNT',
-    description: '登录后可发布文章、记录心情、联系朋友和管理文件。',
+    description: '登录后可发布文章、记录心情和联系朋友。',
     stylesheet: '/center.css', open: openCenter,
   });
 }
@@ -27,7 +27,6 @@ function openCenter(page, signal, ui, user) {
         </div>
         <nav aria-label="个人空间">
           <a href="/moods">心情手记与朋友</a>
-          <a href="/storage">对象存储</a>
         </nav>
       </section>
       <div class="center-settings">
@@ -37,6 +36,7 @@ function openCenter(page, signal, ui, user) {
       </div>
     </div>`;
   page.replaceChildren(root);
+  if (admin) root.querySelector('.center-person nav').append(anchor('对象存储', '/storage'));
   const find = selector => root.querySelector(selector);
   const active = () => !signal.aborted && root.isConnected;
   const signin = () => { if (active()) void renderRoute(); };

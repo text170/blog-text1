@@ -64,6 +64,20 @@ test("object manager serves a login shell, protects every endpoint and requires 
   for (const args of writes) await request(...args, 403, { marker: false });
 });
 
+test("the manager defaults to local storage and never redirects unsupported selections to it", async t => {
+  const { request, list } = await site(t);
+  const local = await list();
+  assert.equal(local.mode, "local");
+  assert.equal(local.cosConfigured, false);
+  assert.deepEqual(local.capabilities, { upload: true, delete: true });
+  assert.deepEqual(await (await request("GET", "?mode=local", undefined, 200)).json(), local);
+  for (const [mode, expected] of [["cos", 409], ["unknown", 400], ["local&mode=cos", 400]]) {
+    await request("GET", "?mode=" + mode, undefined, expected);
+    await request("PUT", "?mode=" + mode + "&key=target.txt", Buffer.from("file"), expected);
+  }
+  assert.deepEqual((await list()).objects, []);
+});
+
 test("object folders, binary downloads, name conflicts and conditional deletion", async (t) => {
   const { request, list } = await site(t);
   const key = "相册/夏日.html";

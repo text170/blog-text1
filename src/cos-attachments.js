@@ -131,6 +131,9 @@ function createCosAttachments(env, injectedClient) {
 
     return {
       get, list, read,
+      async checkAccess() {
+        await request("getBucket", { Prefix, MaxKeys: 1 });
+      },
       save(info, body) {
         return put({ ...info, key: randomUUID() + "." + info.extension, createdAt: new Date().toISOString() }, body);
       },

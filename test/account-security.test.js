@@ -51,10 +51,11 @@ async function site(t) {
     const headers = cookie ? { Cookie: cookie } : {};
     if (body) {
       headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
+      if (raw) headers["X-Blog-Filename"] = "notes.png";
       if (marker) headers["X-Blog-Request"] = "1";
     }
     const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
-      method: raw ? "PUT" : body ? "POST" : "GET", headers, body: raw ? body : JSON.stringify(body),
+      method: body ? "POST" : "GET", headers, body: raw ? body : JSON.stringify(body),
     });
     assert.ok([].concat(status).includes(response.status), `${url} returned ${response.status}`);
     assert.equal(response.headers.get("cache-control"), "no-store");
@@ -80,7 +81,7 @@ test("signing out other sessions is scoped to the caller, including the legacy a
   await request(revoke, 401, null, {});
   await request(revoke, 403, first, {}, false);
   assert.deepEqual(await (await request(revoke, 200, first, {})).json(), { revoked: 1 });
-  await request("/api/objects", 401, second);
+  await request("/api/writer/articles", 401, second);
   await request("/api/admin/articles", 200, studio);
   assert.deepEqual(await (await request(revoke, 200, owner, {})).json(), { revoked: 1 });
   await request("/api/admin/articles", 401, studio);
@@ -101,32 +102,45 @@ test("password changes require an authenticated member, current password and val
   await login(user);
 });
 
-test("changing password rotates the session, revokes old logins and preserves files across restart", async t => {
+test("changing password revokes old logins and preserves drafts and their attachments across restart", async t => {
   const { request, restart, login, first, user, admin, dir } = await site(t);
   const accounts = path.join(dir, "accounts");
   const file = path.join(accounts, (await fs.readdir(accounts))[0]);
   const before = JSON.parse(await fs.readFile(file, "utf8"));
   const other = await login(user);
   const owner = await login(admin);
-  await request("/api/objects?key=notes.txt", 201, first, Buffer.from("private notes"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT9sAAAAASUVORK5CYII=", "base64");
+  const { attachment } = await (await request("/api/writer/attachments", 201, first, png)).json();
+  const attachmentUrl = "/api/writer/attachments/" + attachment.key;
+  const draft = { title: "笔记", summary: "", body: `![笔记](/media/${attachment.key})`, status: "draft" };
+  const { article } = await (await request("/api/writer/articles", 201, first, draft)).json();
+  const url = "/api/writer/articles/" + article.id;
   const newPassword = password();
   const changed = await request(change, 200, first, { currentPassword: user.password, newPassword });
   assert.deepEqual(await changed.json(), { revoked: 1 });
   const rotated = cookieOf(changed);
   assert.ok(rotated !== first && rotated !== other);
   for (const flag of ["Secure", "HttpOnly", "SameSite=Strict"]) assert.ok(changed.headers.get("set-cookie").includes(flag));
-  for (const cookie of [first, other]) await request("/api/objects", 401, cookie);
+  for (const cookie of [first, other]) {
+    await request(url, 401, cookie);
+    await request(attachmentUrl, 401, cookie);
+  }
   await request("/api/admin/articles", 200, owner);
+  await request(url, 404, owner);
+  await request(attachmentUrl, 404, owner);
   const saved = await fs.readFile(file, "utf8");
   assert.ok(!saved.includes(user.password) && !saved.includes(newPassword));
   const after = JSON.parse(saved);
   assert.equal(after.id, before.id);
   assert.ok(after.salt !== before.salt && after.hash !== before.hash);
-  const read = async cookie => (await request("/api/objects/download?key=notes.txt", 200, cookie)).text();
-  assert.equal(await read(rotated), "private notes");
+  async function verifyDraft(cookie) {
+    assert.deepEqual((await (await request(url, 200, cookie)).json()).article, article);
+    assert.deepEqual(Buffer.from(await (await request(attachmentUrl, 200, cookie)).arrayBuffer()), png);
+  }
+  await verifyDraft(rotated);
   await restart();
   await request("/api/auth/login", 401, null, user);
-  assert.equal(await read(await login({ ...user, password: newPassword })), "private notes");
+  await verifyDraft(await login({ ...user, password: newPassword }));
 });
 
 test("only one concurrent replacement can succeed for the same current password", async t => {
@@ -138,6 +152,6 @@ test("only one concurrent replacement can succeed for the same current password"
   })));
   assert.equal(responses.filter(response => response.ok).length, 1);
   const winner = responses.findIndex(response => response.ok);
-  await request("/api/objects", 200, cookieOf(responses[winner]));
+  await request("/api/writer/articles", 200, cookieOf(responses[winner]));
   await login({ ...user, password: replacements[winner] });
 });

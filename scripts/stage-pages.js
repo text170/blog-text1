@@ -2,7 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { createStorage } = require("../src/storage");
-const { createAttachmentStore } = require("../src/attachments");
+const { createAttachmentLibrary } = require("../src/attachment-library");
 const { isArticleId, lstatIfExists, renderArticle, snapshotDirectory, snapshotDirExists, validateArticle } = require("./build-pages");
 
 async function ensureSnapshotDir(directory) {
@@ -50,7 +50,7 @@ async function stagePages(id, { env = process.env, contentDir = snapshotDirector
     if (article.author === "admin" ? owner !== "admin" : !isArticleId(owner)) {
       throw new Error(`Missing or invalid local attachment owner: ${id}`);
     }
-    const attachments = createAttachmentStore(env, owner);
+    const attachments = (await createAttachmentLibrary(env)).forOwner(owner);
     for (const key of keys) {
       const stored = await attachments.read(key);
       if (!stored || stored.attachment?.key !== key || !Buffer.isBuffer(stored.body)) {

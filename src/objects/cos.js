@@ -1,8 +1,8 @@
 "use strict";
 
 const maxBytes = 10 * 1024 ** 2;
-const articlePrefix = "blog/articles/";
-const failure = (status, message) => Object.assign(new Error(message), { status });
+class CosObjectError extends Error {}
+const failure = (status, message) => Object.assign(new CosObjectError(message), { status });
 const conflict = () => failure(409, "COS object already exists or has changed");
 
 function validPath(path) {
@@ -22,14 +22,20 @@ function metadata(key, length, modified, tag) {
   return { key, size, updatedAt: new Date(time).toISOString(), etag };
 }
 
-function createCosObjects(client, { Bucket, Region, prefix }) {
-  if (!validPath(prefix) || !prefix.endsWith("/") || Buffer.byteLength(prefix) >= 850
-    || articlePrefix.startsWith(prefix) || prefix.startsWith(articlePrefix)) {
+function validPrefix(prefix, reserved = ["blog/articles/", "blog/attachments/"]) {
+  return validPath(prefix) && prefix.endsWith("/") && Buffer.byteLength(prefix) < 850
+    && reserved.every(path => validPath(path) && !path.startsWith(prefix) && !prefix.startsWith(path));
+}
+
+function createCosObjects(client, { Bucket, Region, prefix, reserved }) {
+  if (!validPrefix(prefix, reserved)) {
     throw new TypeError("An independent COS manager prefix is required");
   }
   if (!Bucket || !Region) throw new TypeError("COS Bucket and Region are required");
   const bucket = { Bucket, Region };
-  const validKey = key => validPath(key) && Buffer.byteLength(prefix + key) <= 850;
+  const validKey = key => validPath(key) && Buffer.byteLength(prefix + key) <= 850
+    && Buffer.byteLength(key) <= 512 && key.replace(/\/$/, "").split("/").length <= 16
+    && key.split("/").every(part => Buffer.byteLength(part) <= 200);
   function target(key) {
     if (!validKey(key)) throw failure(400, "Invalid COS object key");
     return { ...bucket, Key: prefix + key };
@@ -73,8 +79,9 @@ function createCosObjects(client, { Bucket, Region, prefix }) {
       if (!Buffer.isBuffer(result.Body) || result.Body.length !== item.size) throw failure(502, "Invalid COS body");
       return { ...item, body: result.Body };
     } catch (error) {
-      if (error.code === "NoSuchKey" || (error.statusCode === 404 && error.code !== "NoSuchBucket")) return null;
-      if (error.statusCode === 412 || error.code === "PreconditionFailed") throw conflict();
+      const code = error?.error?.Code || error?.Code || error?.code;
+      if (code === "NoSuchKey" || (error?.statusCode === 404 && (!code || code === "404" || code === "NotFound"))) return null;
+      if (error?.statusCode === 412 || code === "PreconditionFailed") throw conflict();
       throw error;
     }
   }
@@ -112,4 +119,4 @@ function createCosObjects(client, { Bucket, Region, prefix }) {
   return { list, get: key => read(key, true), put, remove };
 }
 
-module.exports = { createCosObjects };
+module.exports = { createCosObjects, CosObjectError, validPrefix };

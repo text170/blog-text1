@@ -1,4 +1,4 @@
-import { mountAccount } from './account.js';
+import { mountAttachmentSettings } from './attachment-settings.js';
 import { bindSecurity } from './security.js';
 
 const endpoint = '/api/objects';
@@ -6,7 +6,6 @@ const folder = key => key.endsWith('/');
 const filename = key => key.replace(/\/$/, '').split('/').at(-1);
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
 const size = n => n < 1024 ? n + ' B' : n < 1048576 ? +(n / 1024).toFixed(1) + ' KiB' : +(n / 1048576).toFixed(2) + ' MiB';
-const downloadPath = key => endpoint + '/download?key=' + encodeURIComponent(key);
 const byName = new Intl.Collator('zh-CN', { numeric: true });
 
 // Categories are display hints only. The preview uses its own stricter allowlist.
@@ -46,28 +45,49 @@ function icon(name, width = 18) {
   return svg;
 }
 
-export function mountStorage(signal, ui) {
-  return mountAccount(signal, ui, {
-    label: '对象存储', eyebrow: 'OBJECT STORAGE', description: '每个账号都有独立的文件空间。',
-    stylesheet: '/objects.css', icon: () => icon('archive', 36), open: mountObjects,
-  });
+export async function mountStorage(signal, ui) {
+  const { main, readSession, element, anchor, notice } = ui;
+  const page = element('section', 'admin-page');
+  page.append(notice('正在检查登录状态…'));
+  main.replaceChildren(page);
+  const { user } = await readSession(signal);
+  if (signal.aborted) return;
+  if (user?.role !== 'admin') {
+    page.replaceChildren(element('h1', '', '仅管理员可管理存储'),
+      notice(user ? '当前账号无权访问存储管理。' : '请使用管理员账号登录后再访问。'),
+      user ? anchor('返回账号中心', '/account', 'button') : anchor('管理员登录', '/admin', 'button button--primary'));
+    return;
+  }
+  const css = element('link');
+  css.rel = 'stylesheet';
+  css.href = '/objects.css';
+  document.head.append(css);
+  signal.addEventListener('abort', () => css.remove(), { once: true });
+  return mountObjects(page, signal, ui, user);
 }
 
-async function mountObjects(page, signal, ui, user, login) {
+async function mountObjects(page, signal, ui, user) {
   const { action, anchor, api, element, errorText, jsonResponse, notice, sessionChanged } = ui;
   const panel = element('section', 'objects');
   // Static markup only. All object names and messages below use textContent.
   panel.innerHTML = `
     <div class="obj-heading">
-      <div><p class="eyebrow">OBJECT STORAGE</p><h1>对象存储 <span>本地模拟</span></h1></div>
+      <div><p class="eyebrow">OBJECT STORAGE</p><h1>对象存储</h1></div>
       <div class="obj-actions">
-        <span class="obj-identity"><strong></strong><span class="badge"></span></span>
+        <span class="obj-identity"><strong></strong><span class="badge">管理员</span></span>
         <button type="button" class="text-action" id="obj-security" aria-haspopup="dialog">账号安全</button>
         <button class="button" id="obj-exit">退出登录</button>
       </div>
     </div>
     <div class="obj-summary">
-      <div><strong>我的存储空间</strong><p>文件保存在本站服务器，与文章和附件分开存放。</p></div>
+      <div class="obj-space">
+        <div class="obj-mode" role="group" aria-label="管理员文件空间" aria-describedby="obj-hint">
+          <button type="button" data-mode="local" aria-pressed="true">服务器本地</button>
+          <button type="button" data-mode="cos" aria-pressed="false" disabled>腾讯云 COS</button>
+        </div>
+        <p id="obj-hint"></p>
+        <p id="obj-setup" hidden>启用 COS 请在 .env 中配置 OBJECT_COS_BUCKET、OBJECT_COS_REGION 和访问密钥，然后重启博客。</p>
+      </div>
       <div class="obj-volume">
         <div><span id="obj-total"></span><span id="obj-usage">正在读取容量…</span></div>
         <progress value="0" max="1" aria-label="已使用空间"></progress>
@@ -98,14 +118,15 @@ async function mountObjects(page, signal, ui, user, login) {
       </div>
       <div class="obj-columns" aria-hidden="true" hidden><span>名称</span><span>大小</span><span>更新时间</span><span>操作</span></div>
       <ul class="obj-list"></ul>
-      <div class="obj-bottom"><span id="obj-count" role="status"></span><span>支持拖放上传，单个文件最多 10 MiB</span></div>
+      <div class="obj-bottom"><span id="obj-count" role="status"></span><span id="obj-upload-hint">支持拖放上传，单个文件最多 10 MiB</span></div>
     </section>`;
   page.replaceChildren(panel);
   const find = selector => panel.querySelector(selector);
+  mountAttachmentSettings(panel, signal, ui);
   for (const name of ['upload', 'create', 'refresh', 'exit']) find('#obj-' + name).prepend(icon(name));
   find('.obj-search-field').prepend(icon('search'));
   find('.obj-identity strong').textContent = user.username;
-  find('.obj-identity .badge').textContent = user.role === 'admin' ? '管理员' : '普通用户';
+  const modes = find('.obj-mode');
   const list = find('.obj-list');
   const search = find('#obj-search');
   const sort = find('#obj-sort');
@@ -115,41 +136,79 @@ async function mountObjects(page, signal, ui, user, login) {
   const files = find('.obj-box');
   const security = find('#obj-security');
   let objects = [], limits, prefix = '', busy = false;
+  let mode = 'local', canUpload = false, canDelete = false;
+  const route = (suffix = '') => endpoint + suffix + '?mode=' + mode;
+  const downloadPath = key => route('/download') + '&key=' + encodeURIComponent(key);
   const active = () => !signal.aborted && panel.isConnected;
   const tell = (text, kind, retry) => message.replaceChildren(notice(text, kind, retry));
-  const signin = () => login(notice('请重新登录后继续管理文件。', 'error'));
+  const signin = () => ui.renderRoute();
 
   async function run(task) {
     if (busy || !active()) return;
     busy = true;
     message.replaceChildren();
     panel.setAttribute('aria-busy', 'true');
-    files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = true;
+    modes.inert = files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = true;
     try {
       await task();
     } catch (error) {
       if (!active()) return;
-      if (error.status === 401) return signin();
+      if (error.status === 401 || error.status === 403) return signin();
+      if (!limits) find('#obj-usage').textContent = '容量暂不可用';
       tell(errorText(error, '操作失败'), 'error', () => run(refresh));
     } finally {
       busy = false;
       panel.setAttribute('aria-busy', 'false');
-      files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = false;
+      modes.inert = files.inert = find('.obj-bar').inert = security.disabled = find('#obj-exit').disabled = false;
     }
   }
 
   async function refresh() {
-    const data = await api(endpoint, signal);
+    const data = await api(route(), signal);
     if (!active()) return;
+    if (data.mode !== mode) throw new Error('存储位置与请求不一致，请刷新页面。');
+    canUpload = data.capabilities.upload;
+    canDelete = mode === 'local' && data.capabilities.delete;
+    modes.querySelector('[data-mode="cos"]').disabled = !data.cosConfigured;
+    find('#obj-setup').hidden = data.cosConfigured;
+    find('#obj-upload').disabled = find('#obj-create').disabled = picker.disabled = !canUpload;
+    find('#obj-upload-hint').textContent = canUpload ? '支持拖放上传，单个文件最多 10 MiB' : '此空间当前仅可查看和下载。';
     objects = data.objects.map(row => ({ ...row, kind: category(row.key) }));
     limits = data.limits;
     const used = objects.reduce((sum, item) => sum + item.size, 0);
     const folders = objects.filter(row => folder(row.key)).length;
     find('#obj-total').textContent = `${objects.length - folders} 个文件 · ${folders} 个文件夹`;
     find('#obj-usage').textContent = `${size(used)} / ${size(limits.total)}`;
-    find('progress').value = used / limits.total;
+    find('.obj-volume progress').value = used / limits.total;
+    find('.obj-bar').hidden = files.hidden = false;
     if (prefix && !objects.some(row => row.key === prefix)) prefix = '';
     render();
+  }
+
+  function showSpace(next) {
+    if (busy || !active() || find('dialog[open]')) return;
+    mode = next;
+    for (const button of modes.children) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    // Do not let stale results, a search, or a pending upload cross storage boundaries.
+    objects = [];
+    limits = undefined;
+    prefix = search.value = kind.value = picker.value = '';
+    canUpload = canDelete = false;
+    find('.obj-bar').hidden = files.hidden = true;
+    list.replaceChildren();
+    find('#obj-total').textContent = '';
+    find('#obj-usage').textContent = '正在读取容量…';
+    find('.obj-volume progress').value = 0;
+    find('#obj-hint').textContent = mode === 'cos'
+      ? '此处只管理 COS 文件。删除云端文件请前往腾讯云 COS 控制台。'
+      : '切换文件空间不会移动文件，也不会更改文章附件的位置。';
+    return run(refresh);
+  }
+
+  for (const button of modes.children) {
+    button.onclick = () => {
+      if (!button.disabled && button.dataset.mode !== mode) showSpace(button.dataset.mode);
+    };
   }
 
   function openFolder(path) {
@@ -193,8 +252,8 @@ async function mountObjects(page, signal, ui, user, login) {
         empty.append(icon('search', 48), element('strong', '', '没有匹配的项目'),
           action('清空筛选', () => openFolder(prefix)));
       } else {
-        empty.append(icon('folder', 48), element('strong', '', '这里还没有文件'),
-          element('span', '', '把文件拖到这里，或点击「上传文件」。'));
+        empty.append(icon('folder', 48), element('strong', '', '这里还没有文件'));
+        if (canUpload) empty.append(element('span', '', '把文件拖到这里，或点击「上传文件」。'));
       }
       list.append(empty);
       return;
@@ -222,12 +281,14 @@ async function mountObjects(page, signal, ui, user, login) {
           link.download = label;
           actions.append(link);
         }
-        const remove = action('', () => confirmRemove(row));
-        remove.append(icon('remove'), element('span', '', '删除'));
-        remove.title = '删除';
-        remove.className = 'text-action';
-        remove.setAttribute('aria-label', '删除 ' + label);
-        actions.append(remove);
+        if (canDelete) {
+          const remove = action('', () => confirmRemove(row));
+          remove.append(icon('remove'), element('span', '', '删除'));
+          remove.title = '删除';
+          remove.className = 'text-action';
+          remove.setAttribute('aria-label', '删除 ' + label);
+          actions.append(remove);
+        }
         const time = element('time', '', date.format(new Date(row.updatedAt)));
         time.dateTime = row.updatedAt;
         item.append(name, element('span', 'obj-size', folder(key) ? '—' : size(row.size)), time, actions);
@@ -262,6 +323,7 @@ async function mountObjects(page, signal, ui, user, login) {
   };
 
   function newFolder() {
+    if (!canUpload || busy) return;
     const { modal, actions, content } = dialog('新建文件夹');
     const input = element('input');
     input.required = true;
@@ -284,7 +346,7 @@ async function mountObjects(page, signal, ui, user, login) {
       }
       modal.close();
       run(async () => {
-        await api(endpoint + '/folders', signal, 'POST', { key: prefix + name + '/' });
+        await api(route('/folders'), signal, 'POST', { key: prefix + name + '/' });
         search.value = kind.value = '';
         await refresh();
         tell('已创建文件夹「' + name + '」。', 'good');
@@ -294,16 +356,17 @@ async function mountObjects(page, signal, ui, user, login) {
   }
 
   function confirmRemove({ key, etag }) {
+    if (!canDelete || busy) return;
     if (folder(key) && objects.some(row => row.key !== key && row.key.startsWith(key))) {
       tell('请先清空文件夹「' + filename(key) + '」。', 'error');
       return;
     }
     const { modal, actions } = dialog(folder(key) ? '删除空文件夹？' : '删除文件？');
-    actions.before(element('p', '', '将从本地模拟桶删除「' + key + '」，删除后无法恢复。'));
+    actions.before(element('p', '', '将从服务器本地删除「' + key + '」，删除后无法恢复。'));
     actions.append(action('确认删除', () => {
       modal.close();
       run(async () => {
-        await api(endpoint, signal, 'DELETE', { key, etag });
+        await api(route(), signal, 'DELETE', { key, etag });
         await refresh();
         tell('已删除「' + key + '」。', 'good');
       });
@@ -335,7 +398,7 @@ async function mountObjects(page, signal, ui, user, login) {
     const preview = element('div', 'obj-preview', '正在读取预览…');
     actions.before(preview);
     fetch(downloadPath(key), { signal: controller.signal }).then(async response => {
-      if (response.status === 401 && active()) {
+      if ((response.status === 401 || response.status === 403) && active()) {
         modal.close();
         return signin();
       }
@@ -362,7 +425,7 @@ async function mountObjects(page, signal, ui, user, login) {
 
   function upload(selected) {
     const queue = Array.from(selected);
-    if (!queue.length || !limits) return;
+    if (!queue.length || !limits || !canUpload) return;
     const destination = prefix;
     run(async () => {
       const failures = [];
@@ -373,14 +436,14 @@ async function mountObjects(page, signal, ui, user, login) {
         try {
           if (file.size > limits.file || !file.size) throw new Error('请选择 10 MiB 以内的非空文件。');
           const key = destination + file.name.normalize('NFC');
-          const response = await fetch(endpoint + '?key=' + encodeURIComponent(key), {
+          const response = await fetch(route() + '&key=' + encodeURIComponent(key), {
             method: 'PUT', signal, body: file,
             headers: { 'Content-Type': 'application/octet-stream', 'X-Blog-Request': '1' },
           });
           await jsonResponse(response);
           sent++;
         } catch (error) {
-          if (error.status === 401 || signal.aborted) throw error;
+          if (error.status === 401 || error.status === 403 || signal.aborted) throw error;
           failures.push(file.name + '　' + error.message);
         }
       }
@@ -400,12 +463,14 @@ async function mountObjects(page, signal, ui, user, login) {
     await api('/api/auth/logout', signal, 'POST', {});
     if (active()) {
       sessionChanged();
-      login(notice('已退出登录。', 'good'));
+      signin();
     }
   });
+  // Dropping on the storage switch or the article settings must never start an upload.
+  const canDrop = event => !busy && canUpload && !find('dialog[open]') && files.contains(event.target);
   panel.addEventListener('dragover', event => {
     event.preventDefault();
-    if (!busy && !find('dialog[open]')) files.classList.add('obj-drop');
+    files.classList.toggle('obj-drop', canDrop(event));
   });
   panel.addEventListener('dragleave', event => {
     if (!panel.contains(event.relatedTarget)) files.classList.remove('obj-drop');
@@ -413,7 +478,7 @@ async function mountObjects(page, signal, ui, user, login) {
   panel.addEventListener('drop', event => {
     event.preventDefault();
     files.classList.remove('obj-drop');
-    if (!busy && !find('dialog[open]')) upload(event.dataTransfer.files);
+    if (canDrop(event)) upload(event.dataTransfer.files);
   });
-  await run(refresh);
+  await showSpace('local');
 }

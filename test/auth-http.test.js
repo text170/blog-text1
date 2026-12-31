@@ -54,7 +54,7 @@ async function site(t, env = {}) {
 test("storage entry points and registration policy", async t => {
   const { request, session, register } = await site(t);
   const home = await (await request("/")).text();
-  assert.match(home, /href="\/storage"/);
+  assert.match(home, /<a\b(?=[^>]*class="nav-storage")(?=[^>]*href="\/storage")[^>]*\shidden\b/);
   assert.match(home, /href="\/admin"/);
   assert.match(home, /href="\/account".*登录 \/ 注册/);
   assert.match(await (await request("/account")).text(), /class="nav-account"/);
@@ -128,32 +128,41 @@ test("ordinary accounts cannot access blog administration or the legacy object A
   await request("/api/admin/objects?key=file", 403, { cookie, method: "PUT", body: Buffer.from("private") });
 });
 
-test("two users and the legacy administrator have independent objects, even with identical keys", async t => {
+test("only the administrator can manage objects through either route or storage mode", async t => {
   const { request, session, register } = await site(t);
   const login = await request("/api/admin/login", 200, { body: { password: admin.password } });
   const owner = cookieOf(login);
   assert.deepEqual(await session(owner), signedIn("admin", "admin"));
-  const a = await register(alice);
-  const b = await register(bob);
-  const list = async cookie => (await (await request("/api/objects", 200, { cookie })).json()).objects;
-  const download = "/api/objects/download?key=shared.txt";
-  const read = async cookie => (await request(download, 200, { cookie })).text();
-  for (const [cookie, contents] of [[owner, "admin"], [a, "alice"], [b, "bob"]]) {
-    assert.deepEqual(await list(cookie), []);
-    await request(download, 404, { cookie });
-    const url = cookie === owner ? "/api/admin/objects" : "/api/objects";
-    await request(`${url}?key=shared.txt`, 201, { cookie, method: "PUT", body: Buffer.from(contents) });
-  }
-  assert.equal(await read(owner), "admin");
-  assert.equal(await read(a), "alice");
-  assert.equal(await read(b), "bob");
-  const forged = await request(`${download}&username=bob&role=admin`, [200, 400, 403], {
-    cookie: a, headers: { "X-User": "bob", "X-Role": "admin" },
+  const member = await register(alice);
+  const key = "private.txt";
+  const saved = await request(`/api/admin/objects?mode=local&key=${key}`, 201, {
+    cookie: owner, method: "PUT", body: Buffer.from("admin notes"),
   });
-  if (forged.ok) assert.equal(await forged.text(), "alice");
-  const [{ key, etag }] = await list(a);
-  await request("/api/objects", 200, { method: "DELETE", cookie: a, body: { key, etag } });
-  assert.deepEqual(await list(a), []);
-  assert.equal(await read(owner), "admin");
-  assert.equal(await read(b), "bob");
+  const { object } = await saved.json();
+  const operations = [
+    ["GET", ""],
+    ["GET", `/download?key=${key}`],
+    ["PUT", "?key=new.txt", Buffer.from("new file")],
+    ["POST", "/folders", { key: "folder/" }],
+    ["DELETE", "", { key, etag: object.etag }],
+  ];
+  for (const route of ["/api/objects", "/api/admin/objects"]) {
+    for (const mode of ["local", "cos"]) {
+      for (const [method, path, body] of operations) {
+        const url = route + path + (path.includes("?") ? "&" : "?") + "mode=" + mode;
+        for (const [cookie, status] of [[null, 401], [member, 403]]) {
+          const response = await request(url, status, {
+            method, cookie, body, headers: { "X-User": "admin", "X-Role": "admin" },
+          });
+          assert.equal(response.headers.get("cache-control"), "no-store");
+          assert.deepEqual(Object.keys(await response.json()), ["error"]);
+        }
+      }
+    }
+    await request(route, 403, { cookie: member });
+    assert.deepEqual((await (await request(route, 200, { cookie: owner })).json()).objects, [object]);
+    const download = await request(`${route}/download?mode=local&key=${key}`, 200, { cookie: owner });
+    assert.equal(await download.text(), "admin notes");
+  }
+  await request("/api/writer/attachments", 200, { cookie: member });
 });

@@ -347,8 +347,9 @@ export function mountStudio(signal, ui) {
         for (const key of selection) if (!available.has(key)) selection.delete(key);
         messages.replaceChildren();
         render();
-        if (result.storage === 'cos') storage.textContent = '附件存放在腾讯云 COS。';
-        if (result.storage === 'local') storage.textContent = '附件存放在本机。';
+        if (result.storage === 'cos') storage.textContent = '新附件保存到腾讯云 COS。';
+        if (result.storage === 'local') storage.textContent = '新附件保存在服务器本地。';
+        if (result.partial) announce('暂时无法读取云端附件，目前只显示服务器本地文件。', 'error');
         loaded = true;
       }, '无法载入附件库', refreshList);
     }
@@ -725,7 +726,8 @@ export function mountStudio(signal, ui) {
     const storage = anchor('对象存储', '/storage', 'button');
     storage.prepend(icon('M3 6a1 1 0 0 1 1-1h6l2 2h8a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18'));
     logout.prepend(icon('M11 4H4v16h7M9 12h12m-4-4 4 4-4 4'));
-    actions.append(storage, logout);
+    if (user.role === 'admin') actions.append(storage);
+    actions.append(logout);
     top.append(panelHeading('WRITING STUDIO', user.role === 'admin' ? '写作后台' : '写文章', '作者 · ' + user.username), actions);
     const listHeading = element('h2');
     listHeading.append(toggle);

@@ -509,6 +509,7 @@ function isStudio(path) {
 let signedInAs;
 function showAccount(user, registrationEnabled = true) {
   signedInAs = user?.username;
+  storageNav.hidden = user?.role !== 'admin';
   accountNav.querySelector('span').textContent = user ? '账号管理' : registrationEnabled ? '登录 / 注册' : '登录';
   accountNav.title = user ? user.username + ' · 账号管理' : '账号中心';
   adminNav.href = user?.role === 'admin' ? '/admin' : '/write';
