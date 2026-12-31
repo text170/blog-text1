@@ -81,6 +81,7 @@
 }
 .obj-path nav button:last-child { font-weight: 700; }
 .obj-path nav button:hover, .obj-name:hover { color: var(--orange); text-decoration: underline; text-underline-offset: .2em; }
+.obj-filters { display: flex; gap: .5rem; flex-wrap: wrap; }
 .obj-path select { min-height: 36px; padding: .25rem .4rem; font-size: .83rem; }
 .obj-list { list-style: none; padding: 0; margin: 0; }
 .obj-columns, .obj-row { display: grid; grid-template-columns: minmax(0, 1fr) 12% 23% 9rem; gap: 1rem; align-items: center; }

@@ -6,6 +6,16 @@ const size = n => n < 1024 ? n + ' B' : n < 1048576 ? +(n / 1024).toFixed(1) + '
 const downloadPath = key => endpoint + '/download?key=' + encodeURIComponent(key);
 const byName = new Intl.Collator('zh-CN', { numeric: true });
 
+// Categories are display hints only. The preview uses its own stricter allowlist.
+function category(key) {
+  if (folder(key)) return 'folder';
+  if (/\.(png|jpe?g|gif|webp|avif|heic|bmp|tiff?|svg)$/i.test(key)) return 'image';
+  if (/\.(pdf|docx?|pptx?|xlsx?|md|txt|csv|json|log|od[stp]|rtf)$/i.test(key)) return 'doc';
+  if (/\.(zip|tar|gz|tgz|bz2|xz|7z|rar)$/i.test(key)) return 'archive';
+  if (/\.(mp[34]|m4[av]|aac|ogg|flac|wav|webm|mov|mkv|avi)$/i.test(key)) return 'media';
+  return 'other';
+}
+
 const paths = {
   upload: 'M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 5 5-5 5 5',
   download: 'M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3M12 3v12m-5-5 5 5 5-5',
@@ -223,7 +233,14 @@ async function mountObjects(page, signal, ui, user, login) {
     <div id="obj-message" aria-live="polite"></div>
     <section class="obj-box" aria-label="对象列表">
       <div class="obj-path"><nav aria-label="当前路径"></nav>
-        <select id="obj-sort" aria-label="排序"><option value="date">最近更新</option><option value="name">按名称</option><option value="size">从大到小</option></select>
+        <div class="obj-filters">
+          <select id="obj-kind" aria-label="按类型筛选">
+            <option value="">全部类型</option><option value="folder">文件夹</option>
+            <option value="image">图片</option><option value="doc">文档</option>
+            <option value="media">音视频</option><option value="archive">压缩包</option><option value="other">其他文件</option>
+          </select>
+          <select id="obj-sort" aria-label="排序"><option value="date">最近更新</option><option value="name">按名称</option><option value="size">从大到小</option></select>
+        </div>
       </div>
       <div class="obj-columns" aria-hidden="true" hidden><span>名称</span><span>大小</span><span>更新时间</span><span>操作</span></div>
       <ul class="obj-list"></ul>
@@ -238,6 +255,7 @@ async function mountObjects(page, signal, ui, user, login) {
   const list = find('.obj-list');
   const search = find('#obj-search');
   const sort = find('#obj-sort');
+  const kind = find('#obj-kind');
   const picker = find('#obj-files');
   const message = find('#obj-message');
   const files = find('.obj-box');
@@ -268,7 +286,7 @@ async function mountObjects(page, signal, ui, user, login) {
   async function refresh() {
     const data = await api(endpoint, signal);
     if (!active()) return;
-    objects = data.objects;
+    objects = data.objects.map(row => ({ ...row, kind: category(row.key) }));
     limits = data.limits;
     const used = objects.reduce((sum, item) => sum + item.size, 0);
     const folders = objects.filter(row => folder(row.key)).length;
@@ -281,7 +299,7 @@ async function mountObjects(page, signal, ui, user, login) {
 
   function openFolder(path) {
     prefix = path;
-    search.value = '';
+    search.value = kind.value = '';
     message.replaceChildren();
     render();
     find('nav button:last-child')?.focus();
@@ -299,12 +317,15 @@ async function mountObjects(page, signal, ui, user, login) {
     }
     const query = search.value.trim().toLowerCase();
     if (query) nav.append(' / ', action('退出搜索', () => openFolder(prefix)));
-    const matches = objects.filter(({key}) => {
+    const matches = objects.filter(({key, kind: type}) => {
+      if (kind.value && kind.value !== type) return false;
       if (query) return filename(key).toLowerCase().includes(query);
       return key.startsWith(prefix) && key !== prefix && !key.slice(prefix.length).replace(/\/$/, '').includes('/');
     });
     const count = find('#obj-count');
-    count.textContent = (query ? '搜索结果 · ' : '') + `${matches.length} 项`;
+    const bytes = matches.reduce((total, row) => total + row.size, 0);
+    count.textContent = (query ? '搜索结果 · ' : '') + matches.length + ' 项';
+    if (matches.some(row => row.kind !== 'folder')) count.textContent += ' · 所列文件共 ' + size(bytes);
     find('.obj-columns').hidden = !matches.length;
     matches.sort((a, b) => Number(folder(b.key)) - Number(folder(a.key))
       || (sort.value === 'date' && b.updatedAt.localeCompare(a.updatedAt))
@@ -313,9 +334,13 @@ async function mountObjects(page, signal, ui, user, login) {
     list.replaceChildren();
     if (!matches.length) {
       const empty = element('li', 'obj-empty');
-      empty.append(icon(query ? 'search' : 'folder', 48),
-        element('strong', '', query ? '没有找到匹配的文件' : '这里还没有文件'),
-        element('span', '', query ? '换个名称，或清空搜索框。' : '把文件拖到这里，或点击「上传文件」。'));
+      if (query || kind.value) {
+        empty.append(icon('search', 48), element('strong', '', '没有匹配的项目'),
+          action('清空筛选', () => openFolder(prefix)));
+      } else {
+        empty.append(icon('folder', 48), element('strong', '', '这里还没有文件'),
+          element('span', '', '把文件拖到这里，或点击「上传文件」。'));
+      }
       list.append(empty);
       return;
     }
@@ -328,8 +353,7 @@ async function mountObjects(page, signal, ui, user, login) {
         const {key} = row;
         const label = filename(key);
         const item = element('li', 'obj-row');
-        const type = folder(key) ? 'folder' : /\.(png|jpe?g|gif|webp|svg)$/i.test(label) ? 'image'
-          : /\.(zip|tar|gz|7z|rar)$/i.test(label) ? 'archive' : 'file';
+        const type = ['folder', 'image', 'archive'].includes(row.kind) ? row.kind : 'file';
         const name = action(query ? key : label, () => folder(key) ? openFolder(key) : details(row));
         name.className = 'obj-name';
         name.prepend(icon(type, 23));
@@ -400,7 +424,7 @@ async function mountObjects(page, signal, ui, user, login) {
       modal.close();
       run(async () => {
         await api(endpoint + '/folders', signal, 'POST', { key: prefix + name + '/' });
-        search.value = '';
+        search.value = kind.value = '';
         await refresh();
         tell('已创建文件夹「' + name + '」。', 'good');
       });
@@ -499,7 +523,7 @@ async function mountObjects(page, signal, ui, user, login) {
           failures.push(file.name + '　' + error.message);
         }
       }
-      search.value = '';
+      search.value = kind.value = '';
       await refresh();
       tell(`已上传 ${sent} / ${queue.length} 个文件。`, failures.length ? 'error' : 'good');
       for (const line of failures) message.append(element('p', 'obj-error', line));
@@ -510,7 +534,7 @@ async function mountObjects(page, signal, ui, user, login) {
   find('#obj-refresh').onclick = () => run(refresh);
   find('#obj-upload').onclick = () => picker.click();
   picker.onchange = () => { upload(picker.files); picker.value = ''; };
-  search.oninput = sort.onchange = render;
+  search.oninput = sort.onchange = kind.onchange = render;
   find('#obj-exit').onclick = () => run(async () => {
     await api('/api/auth/logout', signal, 'POST', {});
     if (active()) {
