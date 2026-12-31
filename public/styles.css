@@ -349,3 +349,8 @@ a, button { transition: color .2s, border-color .2s, background-color .2s; }
   .prose tr, .prose img { break-inside: avoid; }
   .prose img { max-height: 80vh; object-fit: contain; }
 }
+
+.article-mood, .article-privacy { display: inline-block; vertical-align: middle; margin-left: .65rem; padding: .08em .56em; border-radius: 4px; font: 500 .8rem/1.65 var(--reading); white-space: nowrap; }
+.article-mood { background: #f6e6d9; color: #913825; }
+.article-privacy { background: #e4ece3; color: #345744; }
+@media (max-width: 350px) { .nav-storage svg { display: none; } }

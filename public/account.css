@@ -1,0 +1,16 @@
+.obj-login { font-family: var(--sans); }
+.obj-login .panel-heading { margin-bottom: 1rem; }
+.obj-modes { display: flex; margin-bottom: 1.35rem; border-bottom: 1px solid var(--line); }
+.obj-modes button {
+  flex: 1; min-height: 44px; margin-bottom: -1px; padding: .5rem;
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); font-size: .94rem; font-weight: 600;
+}
+.obj-modes button[aria-pressed="true"] { border-color: var(--orange); color: var(--orange); }
+.obj-modes button:hover { color: var(--orange); }
+.obj-login .field input { min-width: 0; }
+.obj-login input[aria-invalid="true"] { border-color: var(--orange); outline-color: var(--orange); }
+.obj-login .field small, .obj-closed, .obj-feedback, .obj-show { font-size: .84rem; color: var(--muted); }
+.obj-show { display: flex; align-items: center; gap: .5rem; width: fit-content; margin: -.55rem 0 .8rem; min-height: 40px; cursor: pointer; }
+.obj-show input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--orange); }
+.obj-login [type="submit"] { width: 100%; min-height: 46px; font-size: 1rem; }

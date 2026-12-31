@@ -2,6 +2,7 @@
 
 const main = document.querySelector('#main');
 const adminNav = document.querySelector('.nav-admin');
+const moodNav = document.querySelector('.nav-moods');
 const storageNav = document.querySelector('.nav-storage');
 const staticTemplate = document.querySelector("#static-blog");
 const snapshot = staticTemplate ? JSON.parse(staticTemplate.content.textContent) : null;
@@ -124,7 +125,7 @@ const homeMarkup = `
         <button type="button" class="bookmark-filter" aria-pressed="false" title="只看这个浏览器收藏的文章" hidden>我的收藏</button>
         <label class="archive-search">
           <svg width="18" height="18" viewBox="0 0 22 22" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.8"/><path d="m14.5 14.5 5 5"/></svg>
-          <input type="search" id="entry-search" aria-label="搜索标题或摘要" placeholder="搜索文章" maxlength="420">
+          <input type="search" id="entry-search" aria-label="搜索标题、摘要或心情" placeholder="搜索文章或心情" maxlength="420">
         </label>
         <label class="year-picker">
           <select id="entry-year" aria-label="按年份筛选"><option value="">全部年份</option></select>
@@ -186,6 +187,13 @@ function startClock(signal) {
   update();
 }
 
+function articleLabels(parent, article) {
+  if (article.mood) parent.append(element('span', 'article-mood', article.mood));
+  if (article.visibility) {
+    parent.append(element('span', 'article-privacy', article.visibility === 'friends' ? '朋友可见' : '仅自己'));
+  }
+}
+
 function entryRow(article, index) {
   const entry = element('li', 'entry');
   const link = anchor('', articlePath(article.id));
@@ -197,6 +205,7 @@ function entryRow(article, index) {
   heading.id = `entry-title-${index}`;
   const arrow = element('span', 'entry-arrow');
   arrow.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>';
+  articleLabels(heading, article);
   copy.append(heading);
   if (article.summary) copy.append(element('p', '', article.summary));
   link.append(meta, copy, arrow);
@@ -227,7 +236,7 @@ function showEntries(articles, count, results, signal) {
     return {
       article, index,
       year: Number.isNaN(date) ? '' : formatYear.format(date),
-      text: searchText(`${article.title}\n${article.summary ?? ''}`),
+      text: searchText(`${article.title}\n${article.summary ?? ''}\n${article.mood ?? ''}`),
     };
   });
   for (const value of new Set(entries.map(entry => entry.year))) {
@@ -285,7 +294,7 @@ function showEntries(articles, count, results, signal) {
 let recentTitles;
 function rememberTitles(articles) {
   const titles = articles.map(({ id, title }) => ({ id, title }));
-  recentTitles = titles.length <= 4096 ? { titles, expires: Date.now() + 30000 } : null;
+  recentTitles = titles.length <= 4096 && !articles.some(row => row.visibility) ? { titles, expires: Date.now() + 30000 } : null;
   return titles;
 }
 
@@ -459,6 +468,7 @@ async function reading(id, signal) {
     const prose = rendered || element('div', 'prose');
     if (!rendered) renderSanitizedMarkdown(prose, article.html);
     meta.append(publishedTime(article.publishedAt), ' · ', `约 ${readingStats(prose.textContent).minutes} 分钟读完`);
+    articleLabels(meta, article);
     head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
     page.append(articleTools(article.id, signal), head);
@@ -478,24 +488,26 @@ async function reading(id, signal) {
 }
 
 function confirmLeaving() {
-  return !editing.hasChanges() || window.confirm('当前文章有未保存的修改。确定要离开编辑吗？');
+  return !editing.hasChanges() || window.confirm('有未保存的修改，确定离开吗？');
 }
 
 function isStorage(path) {
   return path === '/storage' || path === '/admin/cos';
 }
 
-async function privatePage(signal, storage) {
+async function privatePage(signal, path) {
   recentTitles = null;
-  const label = storage ? '对象存储' : '写作后台';
+  const journal = path === '/moods';
+  const label = journal ? '心情手记' : isStorage(path) ? '对象存储' : '写作后台';
   title(label);
   main.replaceChildren();
   // Cookies are shared across tabs. Never leave the previous account's files on screen.
   sessionChanges?.addEventListener('message', () => {
-    if (!editing.hasChanges()) void renderRoute();
+    if (journal || !editing.hasChanges()) void renderRoute();
   }, { signal });
   try {
-    const mount = storage ? (await import('/objects.js')).mountStorage : (await import('/studio.js')).mountStudio;
+    const mount = journal ? (await import('/moods.js')).mountMoods
+      : isStorage(path) ? (await import('/objects.js')).mountStorage : (await import('/studio.js')).mountStudio;
     if (!signal.aborted) await mount(signal, {
       main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute,
       adminNav, readingStats, sessionChanged: () => sessionChanges?.postMessage(null),
@@ -551,18 +563,26 @@ async function renderRoute(moveFocus = false) {
     return;
   }
   const storage = isStorage(path);
-  adminNav.hidden = storage;
+  adminNav.hidden = storage || path === '/moods';
+  if (path === '/moods') moodNav.setAttribute('aria-current', 'page');
+  else moodNav.removeAttribute('aria-current');
   if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
   else adminNav.removeAttribute('aria-current');
   if (storage) storageNav.setAttribute('aria-current', 'page');
   else storageNav.removeAttribute('aria-current');
+  if (path === '/' || path.startsWith('/articles/')) {
+    sessionChanges?.addEventListener('message', () => {
+      recentTitles = null;
+      void renderRoute();
+    }, { signal });
+  }
   if (path === '/') {
     const ready = home(signal);
     focusLocation(moveFocus);
     await ready;
     return;
   }
-  if (path === '/admin' || storage) await privatePage(signal, storage);
+  if (path === '/admin' || storage || path === '/moods') await privatePage(signal, path);
   else {
     const match = /^\/articles\/([^/]+)$/.exec(path);
     let id;
@@ -582,7 +602,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.search) return;
   const path = routePath(url.pathname);
-  if (path !== '/' && path !== '/admin' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
+  if (path !== '/' && path !== '/admin' && path !== '/moods' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
   if (path === routePath(location.pathname)) return;
   event.preventDefault();
   if (!confirmLeaving()) return;
@@ -600,13 +620,19 @@ window.addEventListener('popstate', () => {
   else history.pushState({}, '', activeLocation);
 });
 // A history restore can bypass initial loading and reuse an obsolete session.
+function clearOnHide() {
+  const path = routePath(location.pathname);
+  return !snapshot && (isStorage(path) || path === '/moods' || !!main.querySelector('.article-privacy'));
+}
+let refreshOnRestore = false;
 window.addEventListener('pagehide', () => {
-  if (!snapshot && isStorage(routePath(location.pathname))) {
+  refreshOnRestore = clearOnHide();
+  if (refreshOnRestore) {
     currentPage.abort();
     main.replaceChildren();
   }
 });
 window.addEventListener('pageshow', event => {
-  if (event.persisted && !snapshot && isStorage(routePath(location.pathname))) void renderRoute();
+  if (event.persisted && refreshOnRestore) void renderRoute();
 });
 void renderRoute();

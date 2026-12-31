@@ -230,3 +230,8 @@
 @media (max-height: 520px) {
   .writing-tools, .admin-sidebar { position: static; }
 }
+
+.studio-labels { display: flex; flex-wrap: wrap; gap: 0 1.2rem; }
+.studio-labels .field { flex: 1 1 9rem; }
+.studio-labels select { min-height: 41px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; font-weight: 400; background: white; }
+.studio-meta { flex-wrap: wrap; }

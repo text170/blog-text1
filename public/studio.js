@@ -153,11 +153,14 @@ export function mountStudio(signal, ui) {
     }
   }
 
-  function downloadMarkdown({ title, summary, body }) {
+  function downloadMarkdown({ title, summary, body, mood, visibility }) {
     title = title.trim() || '未命名文章';
     const filename = title.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-');
     const escape = text => text.replace(/[\\`*_~[\]<>]/g, '\\$&');
     const parts = ['# ' + escape(title)];
+    if (mood || visibility !== 'public') {
+      parts.unshift(['---', ...(mood ? ['mood: ' + mood] : []), 'visibility: ' + visibility, '---'].join('\n'));
+    }
     if (summary.trim()) parts.push('> ' + escape(summary.trim()).replaceAll('\n', '\n> '));
     parts.push(body);
     const blob = new Blob([parts.join('\n\n')], { type: 'text/markdown;charset=utf-8' });
@@ -421,7 +424,10 @@ export function mountStudio(signal, ui) {
 
 
   async function dashboard(page, signal) {
-    const { default: writing } = await import('/writing-editor.bundle.js').catch(() => ({}));
+    const [{ default: writing }, { moods }] = await Promise.all([
+      import('/writing-editor.bundle.js').catch(() => ({})), api('/api/admin/moods', signal),
+    ]);
+    const audience = { public: '公开', friends: '朋友可见', private: '仅自己可见' };
     if (signal.aborted) return;
     const top = element('div', 'admin-top');
     const messages = element('div');
@@ -496,6 +502,9 @@ export function mountStudio(signal, ui) {
         if (String(article.id) === selectedId) button.setAttribute('aria-current', 'true');
         const meta = element('span', 'studio-meta');
         meta.append(badge(article.status), publishedTime(article.updatedAt));
+        if (article.status === 'published' && article.visibility && article.visibility !== 'public') {
+          meta.append(element('span', '', audience[article.visibility]));
+        }
         button.append(element('span', '', article.title), meta);
         button.addEventListener('click', () => {
           if (saving || (selectedId !== String(article.id) && !confirmLeaving())) return;
@@ -553,7 +562,7 @@ export function mountStudio(signal, ui) {
       const state = element('p', 'studio-state');
       function showSavedState() {
         state.replaceChildren(saved ? badge(saved.status) : '尚未保存');
-        if (saved?.status === 'published') state.append(' · ', anchor('查看公开文章 ↗', articlePath(saved.id)));
+        if (saved?.status === 'published') state.append(' · ', anchor(saved.visibility && saved.visibility !== 'public' ? '查看文章 ↗' : '查看公开文章 ↗', articlePath(saved.id)));
       }
       showSavedState();
       head.append(heading, state);
@@ -571,6 +580,15 @@ export function mountStudio(signal, ui) {
       summaryInput.maxLength = 300;
       summaryInput.placeholder = '添加摘要，显示在首页文章列表中（选填）';
       summaryInput.value = saved?.summary ?? '';
+      const labels = element('div', 'studio-labels');
+      const mood = element('select');
+      mood.add(new Option('不添加', ''));
+      for (const value of moods) mood.add(new Option(value, value));
+      mood.value = saved?.mood ?? '';
+      const visibility = element('select');
+      for (const [key, label] of Object.entries(audience)) visibility.add(new Option(label, key));
+      visibility.value = saved?.visibility ?? 'public';
+      labels.append(field('文章心情', mood), field('发布后可见范围', visibility));
       const body = saved?.body ?? '';
       function onChange() {
         formMessages.querySelector('.notice--good')?.remove();
@@ -593,7 +611,9 @@ export function mountStudio(signal, ui) {
       controller.signal.addEventListener('abort', () => clearTimeout(statsTimer), { once: true });
       const writer = writing?.createWritingEditor(body, { signal: controller.signal, onChange: bodyChanged }) ?? sourceWriter(body, bodyChanged);
       const controls = element('div', 'editor-actions');
-      function content() { return { title: titleInput.value, summary: summaryInput.value, body: writer.value() }; }
+      function content() {
+        return { title: titleInput.value, summary: summaryInput.value, body: writer.value(), mood: mood.value, visibility: visibility.value };
+      }
       const download = action('下载 Markdown', () => downloadMarkdown(content()));
       download.prepend(icon('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
       download.title = '下载当前内容，包含未保存的修改。附件只保留链接。';
@@ -601,12 +621,13 @@ export function mountStudio(signal, ui) {
       updateStats();
       editing.hasChanges = () => {
         const fields = content();
-        return Object.keys(fields).some((key) => fields[key] !== (saved?.[key] ?? ''));
+        return Object.keys(fields).some(key => fields[key] !== (saved?.[key] ?? (key === 'visibility' ? 'public' : '')));
       };
       function updateButtons() {
         const published = saved?.status === 'published';
         draft.textContent = published ? '转为草稿' : '保存草稿';
         publish.textContent = published ? '保存并更新' : '发布文章';
+        if (visibility.value !== 'public') publish.textContent = published ? '保存修改' : '发布 · ' + audience[visibility.value];
         const shortcut = published ? publish : draft;
         const other = published ? draft : publish;
         shortcut.setAttribute('aria-keyshortcuts', 'Control+S Meta+S');
@@ -623,7 +644,10 @@ export function mountStudio(signal, ui) {
           return;
         }
         if (status === 'draft' && saved?.status === 'published' && !window.confirm('转为草稿后，读者将无法访问这篇文章。确定继续吗？')) return;
+        if (status === 'published' && saved?.visibility && saved.visibility !== 'public' && fields.visibility === 'public'
+            && !window.confirm('这篇文章将对所有读者公开，包括正文引用的附件。确定发布吗？')) return;
         saving = true;
+        mood.disabled = visibility.disabled = true;
         logout.disabled = true;
         draft.disabled = publish.disabled = true;
         titleInput.readOnly = summaryInput.readOnly = true;
@@ -647,12 +671,15 @@ export function mountStudio(signal, ui) {
           handleFailure(formMessages, error, '保存失败');
         } finally {
           saving = false;
+          mood.disabled = visibility.disabled = false;
           logout.disabled = false;
           draft.disabled = publish.disabled = false;
           titleInput.readOnly = summaryInput.readOnly = false;
           if (!controller.signal.aborted) writer.setReadOnly(false);
         }
       }
+      mood.addEventListener('change', onChange);
+      visibility.addEventListener('change', () => { onChange(); updateButtons(); });
       const draft = action('保存草稿', () => void save('draft'));
       const publish = action('发布文章', () => void save('published'), true);
       document.addEventListener('keydown', event => {
@@ -661,7 +688,7 @@ export function mountStudio(signal, ui) {
         event.preventDefault();
         if (event.repeat || saving || form.querySelector('dialog[open]')) return;
         if (saved?.status !== 'published') void save('draft');
-        else if (window.confirm('这篇文章已发布。确定将修改立即公开给读者吗？')) void save('published');
+        else if (window.confirm('这篇文章已发布。确定按所选可见范围保存修改吗？')) void save('published');
       }, { signal: controller.signal });
       form.addEventListener('submit', (event) => { event.preventDefault(); });
       controls.append(draft, publish);
@@ -669,7 +696,7 @@ export function mountStudio(signal, ui) {
       updateButtons();
       form.append(
         head, formMessages, field('标题（必填）', titleInput), field('摘要', summaryInput),
-        writer.panel, footer, attachmentLibrary(writer, controller.signal, handleFailure),
+        labels, writer.panel, footer, attachmentLibrary(writer, controller.signal, handleFailure),
       );
       editor.replaceChildren(form);
       if (freshFocus) titleInput.focus();
