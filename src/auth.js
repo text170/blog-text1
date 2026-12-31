@@ -47,6 +47,7 @@ async function createAuth(env, secure) {
   const name = secure ? "__Host-blog_session" : "blog_session";
   const options = { httpOnly: true, sameSite: "strict", secure, path: "/" };
   const sessions = new Map();
+  const pendingLogins = new Set();
   const attempt = createLimiter();
 
   function token(req) {
@@ -83,12 +84,14 @@ async function createAuth(env, secure) {
     return res.status(status).json(describe(identity, legacy));
   }
 
-  function revokeOthers(req) {
-    const keep = token(req);
-    const user = req.blogUser;
+  function revokeSessions(user, keep) {
+    // Don't issue a fresh session for a verification that started before revocation.
+    for (const pending of pendingLogins) {
+      if (pending.username === user.username) pendingLogins.delete(pending);
+    }
     let revoked = 0;
     for (const [key, { identity, expires }] of sessions) {
-      if (key !== keep && identity.role === user.role && identity.id === user.id) {
+      if (key !== keep && identity.role === user.role && identity.id === user.id && identity.username === user.username) {
         sessions.delete(key);
         if (expires > Date.now()) revoked++;
       }
@@ -104,7 +107,7 @@ async function createAuth(env, secure) {
 
   function adminOnly(req, res, next) {
     requireUser(req, res, () => {
-      if (req.blogUser.role !== "admin") return fail(res, 403, "仅管理员可以使用写作后台。");
+      if (req.blogUser.role !== "admin") return fail(res, 403, "此操作仅限管理员。");
       next();
     });
   }
@@ -115,16 +118,22 @@ async function createAuth(env, secure) {
     const owner = username === "admin";
     const bucket = attempt(req, res, owner ? "admin" : "login", 10);
     if (!bucket) return;
-    let identity;
-    if (owner) {
-      if (!verifyAdmin) return fail(res, 503, "尚未启用管理员登录。");
-      if (await verifyAdmin(candidate)) identity = administrator;
-    } else {
-      identity = await accounts.authenticate(username, candidate);
+    const pending = { username };
+    pendingLogins.add(pending);
+    try {
+      let identity;
+      if (owner) {
+        if (!verifyAdmin) return fail(res, 503, "尚未启用管理员登录。");
+        if (await verifyAdmin(candidate)) identity = administrator;
+      } else {
+        identity = await accounts.authenticate(username, candidate);
+      }
+      if (!identity || !pendingLogins.has(pending)) return fail(res, 401, "用户名或密码不正确。");
+      bucket.count--;
+      return signIn(req, res, identity, legacy);
+    } finally {
+      pendingLogins.delete(pending);
     }
-    if (!identity) return fail(res, 401, "用户名或密码不正确。");
-    bucket.count--;
-    return signIn(req, res, identity, legacy);
   };
 
   const logout = legacy => (req, res) => {
@@ -143,7 +152,8 @@ async function createAuth(env, secure) {
   router.get("/session", (req, res) => res.json(describe(current(req), false)));
   router.post("/login", login(false));
   router.post("/logout", logout(false));
-  router.post("/logout-others", requireUser, (req, res) => res.json({ revoked: revokeOthers(req) }));
+  router.post("/logout-others", requireUser, (req, res) =>
+    res.json({ revoked: revokeSessions(req.blogUser, token(req)) }));
   router.post("/password", requireUser, async (req, res) => {
     const user = req.blogUser;
     if (user.role !== "user") return fail(res, 403, "管理员密码由服务器配置管理。");
@@ -152,7 +162,7 @@ async function createAuth(env, secure) {
     const stillSignedIn = () => current(req) === user;
     await accounts.changePassword(user, req.body?.currentPassword, req.body?.newPassword, stillSignedIn);
     bucket.count--;
-    const revoked = revokeOthers(req);
+    const revoked = revokeSessions(user, token(req));
     if (!stillSignedIn()) return fail(res, 401, "密码已修改，请用新密码重新登录。");
     rotate(req, res, user);
     res.json({ revoked });
@@ -162,6 +172,35 @@ async function createAuth(env, secure) {
     if (!attempt(req, res, "signup", 10)) return;
     const identity = await accounts.register(req.body?.username, req.body?.password);
     return signIn(req, res, identity, false, 201);
+  });
+
+  router.get("/members", adminOnly, async (req, res) => {
+    const members = await accounts.listMembers();
+    if (current(req) !== req.blogUser) return fail(res, 401, "请重新登录。");
+    const now = Date.now();
+    const counts = new Map();
+    for (const { identity, expires } of sessions.values()) {
+      if (identity.role !== "user" || expires <= now) continue;
+      counts.set(identity.id, (counts.get(identity.id) || 0) + 1);
+    }
+    res.json({ members: members.map(({ username, disabled, id }) => ({
+      username, disabled, sessions: counts.get(id) || 0,
+    })) });
+  });
+  router.post("/members/:username/status", adminOnly, async (req, res) => {
+    const username = normalizeUsername(req.params.username);
+    const disabled = req.body?.disabled;
+    const user = await accounts.setDisabled(username, disabled, () => current(req) === req.blogUser);
+    const revoked = disabled ? revokeSessions(user) : 0;
+    res.json({ username, disabled, revoked });
+  });
+  router.post("/members/:username/logout", adminOnly, async (req, res) => {
+    const username = normalizeUsername(req.params.username);
+    if (!username || username === "admin") return fail(res, 400, "请指定普通成员。");
+    const user = await accounts.find(username);
+    if (!user) return fail(res, 404, "未找到该成员。");
+    if (current(req) !== req.blogUser) return fail(res, 401, "请重新登录。");
+    res.json({ revoked: revokeSessions(user) });
   });
 
   router.use((error, _req, res, next) => {

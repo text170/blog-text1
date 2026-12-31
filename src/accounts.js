@@ -99,7 +99,10 @@ function createAccounts(env = process.env) {
 
   async function read(username) {
     if (!(await hasDirectory())) return null;
-    const file = fileFor(username);
+    return readRecord(fileFor(username), username);
+  }
+
+  async function readRecord(file, expectedName) {
     const entry = await fs.lstat(file).catch(orMissing);
     if (!entry?.isFile()) return null;
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)).catch(orMissing);
@@ -110,13 +113,50 @@ function createAccounts(env = process.env) {
       const raw = await handle.readFile("utf8");
       let row;
       try { row = JSON.parse(raw); } catch { return null; }
-      if (row?.version !== 1 || row.username !== username || typeof row.id !== "string" || !uuid.test(row.id)
+      if (row?.version !== 1 || !row.username || normalizeUsername(row.username) !== row.username
+        || row.username === "admin" || (expectedName && row.username !== expectedName) || fileFor(row.username) !== file
+        || (row.disabled !== undefined && typeof row.disabled !== "boolean")
+        || typeof row.id !== "string" || !uuid.test(row.id)
         || typeof row.salt !== "string" || !/^[a-f0-9]{32}$/.test(row.salt)
         || typeof row.hash !== "string" || !/^[a-f0-9]{64}$/.test(row.hash)) return null;
       return row;
     } finally {
       await handle.close();
     }
+  }
+
+  async function listMembers() {
+    if (!(await hasDirectory())) return [];
+    const members = [];
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+      const row = await readRecord(path.join(root, entry.name));
+      if (row) members.push({ ...identity(row), disabled: row.disabled ?? false });
+    }
+    return members.sort((a, b) => a.username.localeCompare(b.username, "zh-CN"));
+  }
+
+  async function withChange(username, action) {
+    if (changing.has(username)) throw accountError(409, "该账号正在更新，请稍后再试。");
+    changing.add(username);
+    try {
+      return await action();
+    } finally {
+      changing.delete(username);
+    }
+  }
+
+  async function setDisabled(username, disabled, stillSignedIn) {
+    if (!username || normalizeUsername(username) !== username || username === "admin" || typeof disabled !== "boolean") {
+      throw accountError(400, "请指定普通成员和有效的账号状态。");
+    }
+    return withChange(username, async () => {
+      const row = await read(username);
+      if (!row) throw accountError(404, "未找到该成员。");
+      if ((row.disabled ?? false) !== disabled) await writeRecord({ ...row, disabled }, stillSignedIn);
+      return identity(row);
+    });
   }
 
   async function register(raw, password) {
@@ -130,7 +170,7 @@ function createAccounts(env = process.env) {
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
       await hasDirectory();
     }
-    await writeRecord(row);
+    await withChange(username, () => writeRecord(row));
     return identity(row);
   }
 
@@ -163,10 +203,11 @@ function createAccounts(env = process.env) {
     const username = normalizeUsername(raw);
     if (!username || username === "admin" || !validPassword(password)) return null;
     const row = await read(username);
-    if (!await matches(password, row)) return null;
-    // A password change may have finished while scrypt was running.
-    if ((await read(username))?.salt !== row.salt || changing.has(username)) return null;
-    return identity(row);
+    if (!await matches(password, row) || row.disabled) return null;
+    // Credentials or access may have changed while scrypt was running.
+    const latest = await read(username);
+    if (latest?.salt !== row.salt || latest.id !== row.id || latest.disabled || changing.has(username)) return null;
+    return identity(latest);
   }
 
   async function find(raw) {
@@ -181,23 +222,20 @@ function createAccounts(env = process.env) {
 
   async function changePassword(user, currentPassword, newPassword, stillSignedIn) {
     const { username } = user;
-    if (changing.has(username)) throw accountError(409, "正在修改密码，请稍后再试。");
     if (!validPassword(newPassword)) throw accountError(400, "新密码需为 12–128 个字符，且不能全为空白。");
-    changing.add(username);
-    try {
+    return withChange(username, async () => {
       const row = await read(username);
+      if (row?.disabled) throw accountError(401, "登录已过期，请重新登录。");
       if (!row || row.id !== user.id || !validPassword(currentPassword) || !await matches(currentPassword, row)) {
         throw accountError(400, "当前密码不正确。");
       }
       if (currentPassword === newPassword) throw accountError(400, "请使用与当前密码不同的新密码。");
       const replacement = await passwordRecord(newPassword);
-      await writeRecord({ version: 1, username, id: row.id, ...replacement }, stillSignedIn);
-    } finally {
-      changing.delete(username);
-    }
+      await writeRecord({ ...row, ...replacement }, stillSignedIn);
+    });
   }
 
-  return { register, authenticate, changePassword, find };
+  return { register, authenticate, changePassword, find, listMembers, setDisabled };
 }
 
 module.exports = { createAccounts, normalizeUsername, adminHash, adminVerifier };
