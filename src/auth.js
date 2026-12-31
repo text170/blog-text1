@@ -1,0 +1,149 @@
+"use strict";
+
+const express = require("express");
+const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
+const { createAccounts, normalizeUsername } = require("./accounts");
+
+const ttl = 8 * 60 * 60 * 1000;
+const cooldown = 15 * 60 * 1000;
+const digest = value => createHash("sha256").update(value).digest();
+const fail = (res, status, error) => res.status(status).json({ error });
+const administrator = Object.freeze({ username: "admin", role: "admin" });
+
+function privateResponse(_req, res, next) {
+  res.set("Cache-Control", "no-store");
+  next();
+}
+
+// Count attempts before asynchronous password checks, with separate budgets so
+// that a burst of signups cannot lock the site owner out of the writing desk.
+function createLimiter() {
+  const counters = new Map();
+  return (req, res, group, limit) => {
+    const key = group + ":" + req.ip;
+    const now = Date.now();
+    let bucket = counters.get(key);
+    if (!bucket || bucket.until <= now) {
+      if (counters.size >= 4096) {
+        for (const [name, row] of counters) if (row.until <= now) counters.delete(name);
+        if (counters.size >= 4096) counters.delete(counters.keys().next().value);
+      }
+      bucket = { count: 0, until: now + cooldown };
+      counters.set(key, bucket);
+    }
+    if (bucket.count >= limit) {
+      res.set("Retry-After", String(Math.ceil((bucket.until - now) / 1000)));
+      fail(res, 429, "尝试次数过多，请稍后再试。");
+      return null;
+    }
+    bucket.count++;
+    return bucket;
+  };
+}
+
+function createAuth(env, secure) {
+  const accounts = createAccounts(env);
+  const registrationEnabled = (env.BLOG_REGISTRATION ?? "true").trim().toLowerCase() === "true";
+  const adminDigest = env.BLOG_ADMIN_PASSWORD && digest(env.BLOG_ADMIN_PASSWORD);
+  const name = secure ? "__Host-blog_session" : "blog_session";
+  const options = { httpOnly: true, sameSite: "strict", secure, path: "/" };
+  const sessions = new Map();
+  const attempt = createLimiter();
+
+  function token(req) {
+    const cookie = (req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(name + "="));
+    return cookie?.slice(name.length + 1);
+  }
+
+  function current(req) {
+    const key = token(req);
+    const session = sessions.get(key);
+    if (session?.expires > Date.now()) return session.identity;
+    sessions.delete(key);
+    return null;
+  }
+
+  function describe(identity, legacy) {
+    if (legacy) return { authenticated: identity?.role === "admin" };
+    const user = identity && { username: identity.username, role: identity.role };
+    return { authenticated: !!user, user, registrationEnabled };
+  }
+
+  function signIn(req, res, identity, legacy, status = 200) {
+    const now = Date.now();
+    for (const [key, session] of sessions) if (session.expires <= now) sessions.delete(key);
+    sessions.delete(token(req));
+    if (sessions.size >= 1024) sessions.delete(sessions.keys().next().value);
+    const next = randomBytes(32).toString("hex");
+    sessions.set(next, { expires: now + ttl, identity });
+    res.cookie(name, next, { ...options, maxAge: ttl });
+    return res.status(status).json(describe(identity, legacy));
+  }
+
+  function requireUser(req, res, next) {
+    req.blogUser = current(req);
+    if (!req.blogUser) return fail(res, 401, "请先登录。");
+    next();
+  }
+
+  function adminOnly(req, res, next) {
+    requireUser(req, res, () => {
+      if (req.blogUser.role !== "admin") return fail(res, 403, "仅管理员可以使用写作后台。");
+      next();
+    });
+  }
+
+  const login = legacy => async (req, res) => {
+    const username = legacy ? "admin" : normalizeUsername(req.body?.username);
+    const candidate = req.body?.password;
+    const owner = username === "admin";
+    const bucket = attempt(req, res, owner ? "admin" : "login", 10);
+    if (!bucket) return;
+    let identity;
+    if (owner) {
+      if (!adminDigest) return fail(res, 503, "尚未启用管理员登录。");
+      if (typeof candidate === "string" && candidate.length <= 1024 &&
+          timingSafeEqual(adminDigest, digest(candidate))) identity = administrator;
+    } else {
+      identity = await accounts.authenticate(username, candidate);
+    }
+    if (!identity) return fail(res, 401, "用户名或密码不正确。");
+    bucket.count--;
+    return signIn(req, res, identity, legacy);
+  };
+
+  const logout = legacy => (req, res) => {
+    sessions.delete(token(req));
+    res.clearCookie(name, options);
+    return res.json(describe(null, legacy));
+  };
+
+  const router = express.Router();
+  router.use(privateResponse, (req, res, next) => {
+    if (req.method === "POST" && (req.get("X-Blog-Request") !== "1" || !req.is("application/json"))) {
+      return fail(res, 403, "请通过本站登录或注册。");
+    }
+    next();
+  }, express.json({ limit: "8kb", inflate: false }));
+  router.get("/session", (req, res) => res.json(describe(current(req), false)));
+  router.post("/login", login(false));
+  router.post("/logout", logout(false));
+  router.post("/register", async (req, res) => {
+    if (!registrationEnabled) return fail(res, 403, "暂未开放注册。");
+    if (!attempt(req, res, "signup", 10)) return;
+    const identity = await accounts.register(req.body?.username, req.body?.password);
+    return signIn(req, res, identity, false, 201);
+  });
+
+  router.use((error, _req, res, next) => {
+    if (error.code === "ACCOUNT_INPUT") return fail(res, error.status, error.message);
+    next(error);
+  });
+
+  return {
+    router, requireUser, adminOnly, adminLogin: login(true), adminLogout: logout(true),
+    adminSession: (req, res) => res.json(describe(current(req), true)),
+  };
+}
+
+module.exports = { createAuth, privateResponse };

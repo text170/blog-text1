@@ -14,24 +14,35 @@ function validKey(key) {
     && Buffer.byteLength(part) <= 200 && !/[\\:*?"<>|\p{C}]/u.test(part));
 }
 
-function createObjectRouter(env, store = createLocalObjects(env)) {
+function createObjectRouter(env) {
   const router = express.Router();
-  // One writer per process. Reject a simultaneous mutation before buffering an upload.
-  let writing = false;
+  // Both admin URLs share this lock. Scope it to the authenticated owner.
+  const writing = new Set();
+  router.use((req, res, next) => {
+    const user = req.blogUser;
+    if (user?.role === "admin") {
+      req.objectOwner = "admin";
+      req.objectStore = createLocalObjects(env);
+    } else if (user?.role === "user" && user.id) {
+      req.objectOwner = user.id;
+      req.objectStore = createLocalObjects(env, user.id);
+    } else return fail(res, 403, "没有可用的存储空间。");
+    next();
+  });
   const raw = express.raw({ type: "application/octet-stream", inflate: false, limit: limits.file });
   const json = express.json({ limit: "8kb", inflate: false });
   const parse = (middleware, req, res) => new Promise((resolve, reject) => {
     middleware(req, res, err => err ? reject(err) : resolve());
   });
 
-  router.get("/", async (_req, res) => {
-    res.json({ mode: "local", objects: await store.list(), limits });
+  router.get("/", async (req, res) => {
+    res.json({ mode: "local", objects: await req.objectStore.list(), limits });
   });
 
   router.get("/download", async (req, res) => {
     const key = req.query.key;
     if (!validKey(key) || key.endsWith("/")) return fail(res, 400, "请指定有效的文件。");
-    const file = await store.get(key);
+    const file = await req.objectStore.get(key);
     if (!file) return fail(res, 404, "文件不存在，请刷新列表。");
     // Arbitrary data (including HTML and SVG) must never execute on the blog origin.
     res.set("Content-Security-Policy", "default-src 'none'; sandbox");
@@ -44,8 +55,9 @@ function createObjectRouter(env, store = createLocalObjects(env)) {
     if (req.get("X-Blog-Request") !== "1" || !req.is(upload ? "application/octet-stream" : "application/json")) {
       return fail(res, 403, "请使用管理页提交操作。");
     }
-    if (writing) return fail(res, 409, "正在保存其他更改，请稍后重试。");
-    writing = true;
+    const { objectStore: store, objectOwner: owner } = req;
+    if (writing.has(owner)) return fail(res, 409, "正在保存其他更改，请稍后重试。");
+    writing.add(owner);
     try {
       await parse(upload ? raw : json, req, res);
       const key = upload ? req.query.key : req.body?.key;
@@ -82,7 +94,7 @@ function createObjectRouter(env, store = createLocalObjects(env)) {
       if (error.status === 404) return fail(res, 404, "对象已不存在。");
       throw error;
     } finally {
-      writing = false;
+      writing.delete(owner);
     }
   }
 

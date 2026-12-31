@@ -1,5 +1,6 @@
 const express = require("express");
-const { createHash, randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
+const { randomUUID } = require("node:crypto");
+const { createAuth, privateResponse } = require("./auth");
 const path = require("node:path");
 const { marked } = require("marked");
 const sanitize = require("sanitize-html");
@@ -14,10 +15,7 @@ const { attachmentKey, imageTypes, maxFileSize, inspectUpload, createAttachmentS
 
 const publicDir = path.join(__dirname, "..", "public");
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const sessionAge = 8 * 60 * 60 * 1000;
-const loginWindow = 15 * 60 * 1000;
 const maxBody = 50_000;
-const digest = (value) => createHash("sha256").update(value).digest();
 const fail = (res, status, error) => res.status(status).json({ error });
 
 const markdownOptions = {
@@ -99,39 +97,14 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
   const store = injectedStorage ?? await createStorage(env);
   const articleIndex = createArticleIndex(store, mediaReferences);
   const attachments = createAttachmentStore(env);
-  const passwordHash = password ? digest(password) : null;
-  const cookieName = production || secureCookies ? "__Host-blog_session" : "blog_session";
-  const cookieOptions = { httpOnly: true, sameSite: "strict", secure: production || secureCookies, path: "/" };
-  const sessions = new Map();
-  let loginCount = 0;
-  let loginReset = 0;
+  const auth = createAuth(env, production || secureCookies);
+  const { adminOnly } = auth;
   let mediaWrite = Promise.resolve();
   let archiving = false;
   function serializeMediaChange(run) {
     const next = mediaWrite.then(run);
     mediaWrite = next.catch(() => {});
     return next;
-  }
-
-  function sessionToken(req) {
-    const pair = (req.headers.cookie ?? "").split(";")
-      .map((entry) => entry.trim()).find((entry) => entry.startsWith(`${cookieName}=`));
-    const token = pair?.slice(cookieName.length + 1);
-    return token && /^[a-f0-9]{64}$/.test(token) ? token : null;
-  }
-
-  function signedIn(req) {
-    const token = sessionToken(req);
-    if (!token) return false;
-    const expires = sessions.get(token);
-    if (expires > Date.now()) return true;
-    sessions.delete(token);
-    return false;
-  }
-
-  function adminOnly(req, res, next) {
-    if (!signedIn(req)) return fail(res, 401, "请先登录后台。");
-    next();
   }
 
   app.disable("x-powered-by");
@@ -194,14 +167,13 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     res.json({ article: { ...publicArticle(article), html: renderMarkdown(article.body) } });
   });
 
+  const objects = createObjectRouter(env);
+  app.use("/api/auth", auth.router);
+  app.use("/api/objects", privateResponse, auth.requireUser, objects);
   const admin = express.Router();
-  app.use("/api/admin", admin);
-  admin.use("/objects", (_req, res, next) => {
-    res.set("Cache-Control", "no-store");
-    next();
-  }, adminOnly, createObjectRouter(env));
+  app.use("/api/admin", privateResponse, admin);
+  admin.use("/objects", adminOnly, objects);
   admin.post("/attachments", adminOnly, (req, res, next) => {
-    res.set("Cache-Control", "no-store");
     if (req.get("X-Blog-Request") !== "1" || !req.is("application/octet-stream")) {
       return fail(res, 403, "附件上传必须携带博客请求标记。");
     }
@@ -216,7 +188,6 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     return res.status(201).json({ attachment });
   });
   admin.use((req, res, next) => {
-    res.set("Cache-Control", "no-store");
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method)
       && (req.get("X-Blog-Request") !== "1" || !req.is("application/json"))) {
       return fail(res, 403, "请求必须使用 JSON 并携带博客请求标记。");
@@ -224,38 +195,9 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
     next();
   }, express.json({ limit: "384kb" }));
 
-  admin.get("/session", (req, res) => res.json({ authenticated: signedIn(req) }));
-  admin.post("/login", (req, res) => {
-    if (!passwordHash) return fail(res, 503, "后台未启用，请先配置 BLOG_ADMIN_PASSWORD。");
-    const now = Date.now();
-    if (now >= loginReset) {
-      loginCount = 0;
-      loginReset = now + loginWindow;
-    }
-    if (loginCount >= 10) {
-      res.set("Retry-After", String(Math.ceil((loginReset - now) / 1000)));
-      return fail(res, 429, "登录尝试过多，请稍后再试。");
-    }
-    const candidate = req.body?.password;
-    if (typeof candidate !== "string" || candidate.length > 1024
-      || !timingSafeEqual(digest(candidate), passwordHash)) {
-      loginCount += 1;
-      return fail(res, 401, "密码不正确。");
-    }
-    for (const [token, expires] of sessions) if (expires <= now) sessions.delete(token);
-    sessions.delete(sessionToken(req));
-    if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
-    const token = randomBytes(32).toString("hex");
-    sessions.set(token, now + sessionAge);
-    res.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionAge });
-    res.json({ authenticated: true });
-  });
-
-  admin.post("/logout", (req, res) => {
-    sessions.delete(sessionToken(req));
-    res.clearCookie(cookieName, cookieOptions);
-    res.json({ authenticated: false });
-  });
+  admin.get("/session", auth.adminSession);
+  admin.post("/login", auth.adminLogin);
+  admin.post("/logout", auth.adminLogout);
   admin.use(adminOnly);
 
   admin.get("/attachments", async (_req, res) => res.json({ attachments: await attachments.list() }));
@@ -362,7 +304,7 @@ async function createApp(env = process.env, injectedStorage, { listenHost, secur
       res.setHeader("Cache-Control", file.endsWith(".woff2") ? "public, max-age=2592000" : "no-cache");
     },
   }));
-  app.get(["/", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
+  app.get(["/", "/storage", "/admin", "/admin/cos", "/articles/:id"], (_req, res) =>
     res.set("Cache-Control", "no-cache").sendFile(path.join(publicDir, "index.html")));
   app.use((_req, res) => res.status(404).type("text").send("页面不存在。"));
   app.use((err, _req, res, next) => {

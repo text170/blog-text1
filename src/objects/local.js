@@ -27,8 +27,12 @@ async function readBytes(handle, length) {
   return bytes;
 }
 
-function createLocalObjects(env = process.env) {
-  const root = path.resolve(env.BLOG_DATA_DIR || "./data", "cos-mock");
+function createLocalObjects(env = process.env, userId = null) {
+  if (userId !== null && (typeof userId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(userId))) {
+    throw new TypeError("Invalid storage owner");
+  }
+  // Retain the original administrator's directory, without migrating any files.
+  const root = path.resolve(env.BLOG_DATA_DIR || "./data", userId ? "cos-user-" + userId : "cos-mock");
 
   async function hasDirectory() {
     const info = await fs.lstat(root).catch(orMissing);
