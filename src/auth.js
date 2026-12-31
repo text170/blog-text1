@@ -1,12 +1,11 @@
 "use strict";
 
 const express = require("express");
-const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
-const { createAccounts, normalizeUsername } = require("./accounts");
+const { randomBytes } = require("node:crypto");
+const { createAccounts, normalizeUsername, adminVerifier } = require("./accounts");
 
 const ttl = 8 * 60 * 60 * 1000;
 const cooldown = 15 * 60 * 1000;
-const digest = value => createHash("sha256").update(value).digest();
 const fail = (res, status, error) => res.status(status).json({ error });
 const administrator = Object.freeze({ username: "admin", role: "admin" });
 
@@ -41,10 +40,10 @@ function createLimiter() {
   };
 }
 
-function createAuth(env, secure) {
+async function createAuth(env, secure) {
   const accounts = createAccounts(env);
   const registrationEnabled = (env.BLOG_REGISTRATION ?? "true").trim().toLowerCase() === "true";
-  const adminDigest = env.BLOG_ADMIN_PASSWORD && digest(env.BLOG_ADMIN_PASSWORD);
+  const verifyAdmin = await adminVerifier(env);
   const name = secure ? "__Host-blog_session" : "blog_session";
   const options = { httpOnly: true, sameSite: "strict", secure, path: "/" };
   const sessions = new Map();
@@ -69,7 +68,7 @@ function createAuth(env, secure) {
     return { authenticated: !!user, user, registrationEnabled };
   }
 
-  function signIn(req, res, identity, legacy, status = 200) {
+  function rotate(req, res, identity) {
     const now = Date.now();
     for (const [key, session] of sessions) if (session.expires <= now) sessions.delete(key);
     sessions.delete(token(req));
@@ -77,7 +76,24 @@ function createAuth(env, secure) {
     const next = randomBytes(32).toString("hex");
     sessions.set(next, { expires: now + ttl, identity });
     res.cookie(name, next, { ...options, maxAge: ttl });
+  }
+
+  function signIn(req, res, identity, legacy, status = 200) {
+    rotate(req, res, identity);
     return res.status(status).json(describe(identity, legacy));
+  }
+
+  function revokeOthers(req) {
+    const keep = token(req);
+    const user = req.blogUser;
+    let revoked = 0;
+    for (const [key, { identity, expires }] of sessions) {
+      if (key !== keep && identity.role === user.role && identity.id === user.id) {
+        sessions.delete(key);
+        if (expires > Date.now()) revoked++;
+      }
+    }
+    return revoked;
   }
 
   function requireUser(req, res, next) {
@@ -101,9 +117,8 @@ function createAuth(env, secure) {
     if (!bucket) return;
     let identity;
     if (owner) {
-      if (!adminDigest) return fail(res, 503, "尚未启用管理员登录。");
-      if (typeof candidate === "string" && candidate.length <= 1024 &&
-          timingSafeEqual(adminDigest, digest(candidate))) identity = administrator;
+      if (!verifyAdmin) return fail(res, 503, "尚未启用管理员登录。");
+      if (await verifyAdmin(candidate)) identity = administrator;
     } else {
       identity = await accounts.authenticate(username, candidate);
     }
@@ -128,6 +143,20 @@ function createAuth(env, secure) {
   router.get("/session", (req, res) => res.json(describe(current(req), false)));
   router.post("/login", login(false));
   router.post("/logout", logout(false));
+  router.post("/logout-others", requireUser, (req, res) => res.json({ revoked: revokeOthers(req) }));
+  router.post("/password", requireUser, async (req, res) => {
+    const user = req.blogUser;
+    if (user.role !== "user") return fail(res, 403, "管理员密码由服务器配置管理。");
+    const bucket = attempt(req, res, "password:" + user.id, 8);
+    if (!bucket) return;
+    const stillSignedIn = () => current(req) === user;
+    await accounts.changePassword(user, req.body?.currentPassword, req.body?.newPassword, stillSignedIn);
+    bucket.count--;
+    const revoked = revokeOthers(req);
+    if (!stillSignedIn()) return fail(res, 401, "密码已修改，请用新密码重新登录。");
+    rotate(req, res, user);
+    res.json({ revoked });
+  });
   router.post("/register", async (req, res) => {
     if (!registrationEnabled) return fail(res, 403, "暂未开放注册。");
     if (!attempt(req, res, "signup", 10)) return;

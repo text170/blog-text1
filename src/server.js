@@ -84,20 +84,21 @@ function articleInput(input) {
 
 async function createApp(env = process.env, injectedStorage, { listenHost, secureCookies = false } = {}) {
   const production = env.NODE_ENV === "production";
-  const password = env.BLOG_ADMIN_PASSWORD ?? "";
+  const password = env.BLOG_ADMIN_PASSWORD_HASH ? "" : env.BLOG_ADMIN_PASSWORD ?? "";
   const allowShortLocalPassword = !production && listenHost === "127.0.0.1"
     && env.BLOG_ALLOW_SHORT_LOCAL_PASSWORD === "true";
-  if (password.length > 1024 || (password && password.length < 12 && !allowShortLocalPassword)) {
+  if (password.length > 1024 || (password && (!password.trim() || !password.isWellFormed()
+      || (password.length < 12 && !allowShortLocalPassword)))) {
     throw new Error("BLOG_ADMIN_PASSWORD 需要 12–1024 个字符。");
   }
-  if (production && !password) {
-    throw new Error("公网部署前必须设置 BLOG_ADMIN_PASSWORD。");
+  if (production && !password && !env.BLOG_ADMIN_PASSWORD_HASH) {
+    throw new Error("公网部署前必须配置 BLOG_ADMIN_PASSWORD_HASH 或 BLOG_ADMIN_PASSWORD。");
   }
   const app = express();
   const store = injectedStorage ?? await createStorage(env);
   const articleIndex = createArticleIndex(store, mediaReferences);
   const attachments = createAttachmentStore(env);
-  const auth = createAuth(env, production || secureCookies);
+  const auth = await createAuth(env, production || secureCookies);
   const { adminOnly } = auth;
   let mediaWrite = Promise.resolve();
   let archiving = false;

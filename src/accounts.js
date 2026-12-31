@@ -49,8 +49,45 @@ function orMissing(error) {
   throw error;
 }
 
+async function passwordRecord(password) {
+  const salt = randomBytes(16);
+  const hash = await derive(password, salt);
+  return { salt: salt.toString("hex"), hash: hash.toString("hex") };
+}
+
+async function matches(password, row) {
+  // Unknown accounts still use the same verification path.
+  const salt = row ? Buffer.from(row.salt, "hex") : dummySalt;
+  const expected = row ? Buffer.from(row.hash, "hex") : dummyHash;
+  return timingSafeEqual(await derive(password, salt), expected) && !!row;
+}
+
+async function adminHash(password) {
+  if (typeof password !== "string" || !password.isWellFormed() || !password.trim() ||
+      Array.from(password).length < 12 || password.length > 1024) {
+    throw new Error("管理员密码需要 12–1024 个字符，且不能全为空白。");
+  }
+  const { salt, hash } = await passwordRecord(password);
+  return `scrypt-v1:${salt}:${hash}`;
+}
+
+async function adminVerifier(env) {
+  let record;
+  if (env.BLOG_ADMIN_PASSWORD_HASH) {
+    const parts = /^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$/.exec(env.BLOG_ADMIN_PASSWORD_HASH);
+    if (!parts) throw new Error("BLOG_ADMIN_PASSWORD_HASH 格式不正确。");
+    record = { salt: parts[1], hash: parts[2] };
+  } else if (env.BLOG_ADMIN_PASSWORD) {
+    // Compatibility for installations still supplying a password at startup.
+    record = await passwordRecord(env.BLOG_ADMIN_PASSWORD);
+  } else return null;
+  return candidate => typeof candidate === "string" && candidate.length <= 1024 &&
+    candidate.isWellFormed() && matches(candidate, record);
+}
+
 function createAccounts(env = process.env) {
   const root = path.resolve(env.BLOG_DATA_DIR || "./data", "accounts");
+  const changing = new Set();
   const fileFor = (username) => path.join(root, createHash("sha256").update(username).digest("hex") + ".json");
 
   async function hasDirectory() {
@@ -88,13 +125,16 @@ function createAccounts(env = process.env) {
     if (username === "admin") throw accountError(400, "该用户名已保留。");
     if (!validPassword(password)) throw accountError(400, "密码需为 12–128 个字符，且不能全为空白。");
 
-    const salt = randomBytes(16);
-    const hash = await derive(password, salt);
-    const row = { version: 1, id: randomUUID(), username, salt: salt.toString("hex"), hash: hash.toString("hex") };
+    const row = { version: 1, id: randomUUID(), username, ...await passwordRecord(password) };
     if (!(await hasDirectory())) {
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
       await hasDirectory();
     }
+    await writeRecord(row);
+    return identity(row);
+  }
+
+  async function writeRecord(row, canReplace) {
     const temp = path.join(root, "." + randomUUID() + ".tmp");
     const handle = await fs.open(temp, "wx", 0o600);
     try {
@@ -104,29 +144,50 @@ function createAccounts(env = process.env) {
       } finally {
         await handle.close();
       }
-      // Publish the complete record atomically without replacing another registration.
-      await fs.link(temp, fileFor(username)).catch((error) => {
+      if (canReplace) {
+        if (!canReplace()) throw accountError(401, "登录已过期，请重新登录。");
+        await fs.rename(temp, fileFor(row.username));
+        return;
+      }
+      // Registration must never replace an existing record.
+      await fs.link(temp, fileFor(row.username)).catch((error) => {
         if (error.code === "EEXIST") throw accountError(409, "该用户名已被使用。");
         throw error;
       });
     } finally {
       await fs.rm(temp, { force: true });
     }
-    return identity(row);
   }
 
   async function authenticate(raw, password) {
     const username = normalizeUsername(raw);
     if (!username || username === "admin" || !validPassword(password)) return null;
     const row = await read(username);
-    // Unknown users take the same expensive password verification path.
-    const salt = row ? Buffer.from(row.salt, "hex") : dummySalt;
-    const expected = row ? Buffer.from(row.hash, "hex") : dummyHash;
-    const candidate = await derive(password, salt);
-    return timingSafeEqual(candidate, expected) && row ? identity(row) : null;
+    if (!await matches(password, row)) return null;
+    // A password change may have finished while scrypt was running.
+    if ((await read(username))?.salt !== row.salt || changing.has(username)) return null;
+    return identity(row);
   }
 
-  return { register, authenticate };
+  async function changePassword(user, currentPassword, newPassword, stillSignedIn) {
+    const { username } = user;
+    if (changing.has(username)) throw accountError(409, "正在修改密码，请稍后再试。");
+    if (!validPassword(newPassword)) throw accountError(400, "新密码需为 12–128 个字符，且不能全为空白。");
+    changing.add(username);
+    try {
+      const row = await read(username);
+      if (!row || row.id !== user.id || !validPassword(currentPassword) || !await matches(currentPassword, row)) {
+        throw accountError(400, "当前密码不正确。");
+      }
+      if (currentPassword === newPassword) throw accountError(400, "请使用与当前密码不同的新密码。");
+      const replacement = await passwordRecord(newPassword);
+      await writeRecord({ version: 1, username, id: row.id, ...replacement }, stillSignedIn);
+    } finally {
+      changing.delete(username);
+    }
+  }
+
+  return { register, authenticate, changePassword };
 }
 
-module.exports = { createAccounts, normalizeUsername };
+module.exports = { createAccounts, normalizeUsername, adminHash, adminVerifier };
