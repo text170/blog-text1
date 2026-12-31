@@ -8,7 +8,7 @@ function publicArticle({ id, title, summary, publishedAt, updatedAt }) {
   return { id, title, summary, publishedAt, updatedAt };
 }
 
-function buildIndex(articles, references, version) {
+function buildIndex(articles, references) {
   const published = [];
   const admin = [];
   // A key is present for any reference, but only public references grant access.
@@ -23,13 +23,17 @@ function buildIndex(articles, references, version) {
   }
   published.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   admin.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return { published, admin, media, version };
+  return { published, admin, media };
 }
 
 function createArticleIndex(store, references, now = Date.now) {
   let version = 0;
   let cached;
   let loading;
+
+  function isCurrent(index) {
+    return index.version === version && index.expiresAt > now();
+  }
 
   function invalidate() {
     version++;
@@ -40,16 +44,16 @@ function createArticleIndex(store, references, now = Date.now) {
     const articles = await store.list();
     // A save overtook this listing. Its readers must join the new listing too.
     if (version !== startedAtVersion) return read();
-    const index = buildIndex(articles, references, version);
+    const index = { ...buildIndex(articles, references), version, expiresAt: now() + ttl };
     // Always return the complete result, including references beyond the limits.
     if (index.admin.length <= maxArticles && index.media.size <= maxMedia) {
-      cached = { index, expiresAt: now() + ttl };
+      cached = index;
     }
     return index;
   }
 
   async function read() {
-    if (cached && cached.expiresAt > now()) return cached.index;
+    if (cached && isCurrent(cached)) return cached;
     cached = undefined;
     if (!loading) {
       const current = version;
@@ -60,7 +64,7 @@ function createArticleIndex(store, references, now = Date.now) {
     return loading;
   }
 
-  return { read, invalidate, isCurrent: (index) => index.version === version };
+  return { read, invalidate, isCurrent };
 }
 
 module.exports = { createArticleIndex, publicArticle };

@@ -35,6 +35,7 @@ test("concurrent listings share work and a failed refresh cannot serve stale per
   assert.equal(scans, 2);
 
   now++;
+  assert.equal(index.isCurrent(initial), false);
   await assert.rejects(index.read(), /unavailable/);
   assert.equal((await index.read()).media.get("shared"), false);
   assert.equal(lists, 3);
@@ -106,10 +107,22 @@ test("article lists share media authorization, writes revoke access and deletes 
   assert.match(file.headers.get("content-disposition"), /^attachment/);
   assert.equal(lists, 1);
 
-  const withdraw = await request("/api/admin/articles/" + post.id, {
-    method: "PUT", headers, body: JSON.stringify({ ...post, status: "draft", body: "withdrawn" }),
+  // Finish a withdrawal after the permission check but before the file is sent.
+  const readFile = fs.readFile;
+  let withdraw;
+  const reader = t.mock.method(fs, "readFile", async (filename, ...options) => {
+    const result = await readFile(filename, ...options);
+    if (filename.endsWith(path.join(key, "content"))) {
+      withdraw = await request("/api/admin/articles/" + post.id, {
+        method: "PUT", headers, body: JSON.stringify({ ...post, status: "draft", body: "withdrawn" }),
+      });
+    }
+    return result;
   });
+  const pending = await request(media);
+  reader.mock.restore();
   assert.equal(withdraw.status, 200);
+  assert.equal(pending.status, 404);
   assert.equal((await request(media)).status, 404);
   assert.deepEqual(await (await request("/api/articles")).json(), { articles: [] });
   assert.equal(lists, 2);
