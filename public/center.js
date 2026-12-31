@@ -4,7 +4,7 @@ import { bindSecurity } from './security.js';
 export function mountCenter(signal, ui) {
   return mountAccount(signal, ui, {
     label: '账号中心', eyebrow: 'ACCOUNT',
-    description: '登录后可记录心情、联系朋友和管理文件。',
+    description: '登录后可发布文章、记录心情、联系朋友和管理文件。',
     stylesheet: '/center.css', open: openCenter,
   });
 }
@@ -60,10 +60,8 @@ function openCenter(page, signal, ui, user) {
     content: find('#center-security'), actions: find('.center-actions'),
     signin, setBusy: busy => { exit.disabled = busy; },
   });
-  if (admin) {
-    find('.center-person nav').append(anchor('写作后台', '/admin'));
-    mountMembers(find('.center-settings'), signal, ui, signin);
-  }
+  find('.center-person nav').prepend(admin ? anchor('写作后台', '/admin') : anchor('写文章', '/write'));
+  if (admin) mountMembers(find('.center-settings'), signal, ui, signin);
 }
 
 function mountMembers(parent, signal, ui, signin) {

@@ -10,7 +10,7 @@ test("the authenticated editor previews private attachments without changing the
   const key = "abc12345-6666-4444-aaaa-0123456789ab.png";
   const source = `![图片](/media/${key})`;
   const doc = parseVisual(source);
-  assert.equal(editorImageSource(doc.firstChild.firstChild.attrs.src), `/api/admin/attachments/${key}`);
+  assert.equal(editorImageSource(doc.firstChild.firstChild.attrs.src), `/api/writer/attachments/${key}`);
   assert.equal(serializer.serialize(doc), source);
   assert.equal(editorImageSource("javascript:void(0)"), null);
   assert.equal(editorImageSource(tiny), tiny);

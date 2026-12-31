@@ -84,11 +84,13 @@ async function jsonResponse(response) {
   return result;
 }
 
-async function api(path, signal, method, data) {
+async function api(path, signal, method, data, extraHeaders) {
   const response = await fetch(path, {
     method: method || 'GET', signal, credentials: 'same-origin',
-    headers: data === undefined ? { Accept: 'application/json' } : {
-      Accept: 'application/json', 'Content-Type': 'application/json', 'X-Blog-Request': '1',
+    headers: {
+      Accept: 'application/json',
+      ...(data === undefined ? {} : { 'Content-Type': 'application/json', 'X-Blog-Request': '1' }),
+      ...extraHeaders,
     },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -126,7 +128,7 @@ const homeMarkup = `
         <button type="button" class="bookmark-filter" aria-pressed="false" title="只看这个浏览器收藏的文章" hidden>我的收藏</button>
         <label class="archive-search">
           <svg width="18" height="18" viewBox="0 0 22 22" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.8"/><path d="m14.5 14.5 5 5"/></svg>
-          <input type="search" id="entry-search" aria-label="搜索标题、摘要或心情" placeholder="搜索文章或心情" maxlength="420">
+          <input type="search" id="entry-search" aria-label="搜索标题、作者、摘要或心情" placeholder="搜索文章、作者或心情" maxlength="450">
         </label>
         <label class="year-picker">
           <select id="entry-year" aria-label="按年份筛选"><option value="">全部年份</option></select>
@@ -195,12 +197,16 @@ function articleLabels(parent, article) {
   }
 }
 
+function byline(article) {
+  return element('span', 'article-author', '作者 ' + (article.author ?? 'admin'));
+}
+
 function entryRow(article, index) {
   const entry = element('li', 'entry');
   const link = anchor('', articlePath(article.id));
   link.setAttribute('aria-labelledby', `entry-title-${index}`);
-  const meta = publishedTime(article.publishedAt);
-  meta.className = 'entry-meta';
+  const meta = element('div', 'entry-meta');
+  meta.append(publishedTime(article.publishedAt), byline(article));
   const copy = element('div', 'entry-copy');
   const heading = element('h3', '', article.title);
   heading.id = `entry-title-${index}`;
@@ -237,7 +243,7 @@ function showEntries(articles, count, results, signal) {
     return {
       article, index,
       year: Number.isNaN(date) ? '' : formatYear.format(date),
-      text: searchText(`${article.title}\n${article.summary ?? ''}\n${article.mood ?? ''}`),
+      text: searchText(`${article.title}\n${article.author ?? 'admin'}\n${article.summary ?? ''}\n${article.mood ?? ''}`),
     };
   });
   for (const value of new Set(entries.map(entry => entry.year))) {
@@ -468,7 +474,7 @@ async function reading(id, signal) {
     const meta = element('div', 'article-meta');
     const prose = rendered || element('div', 'prose');
     if (!rendered) renderSanitizedMarkdown(prose, article.html);
-    meta.append(publishedTime(article.publishedAt), ' · ', `约 ${readingStats(prose.textContent).minutes} 分钟读完`);
+    meta.append(byline(article), ' · ', publishedTime(article.publishedAt), ' · ', `约 ${readingStats(prose.textContent).minutes} 分钟读完`);
     articleLabels(meta, article);
     head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
@@ -496,11 +502,17 @@ function isStorage(path) {
   return path === '/storage' || path === '/admin/cos';
 }
 
+function isStudio(path) {
+  return path === '/write' || path === '/admin';
+}
+
+let signedInAs;
 function showAccount(user, registrationEnabled = true) {
+  signedInAs = user?.username;
   accountNav.querySelector('span').textContent = user ? '账号管理' : registrationEnabled ? '登录 / 注册' : '登录';
   accountNav.title = user ? user.username + ' · 账号管理' : '账号中心';
-  const path = routePath(location.pathname);
-  adminNav.hidden = user ? user.role !== 'admin' : isStorage(path) || path === '/moods' || path === '/account';
+  adminNav.href = user?.role === 'admin' ? '/admin' : '/write';
+  adminNav.querySelector('span').textContent = user?.role === 'admin' ? '写作后台' : '写文章';
 }
 
 async function readSession(signal) {
@@ -513,13 +525,35 @@ async function privatePage(signal, path) {
   recentTitles = null;
   const journal = path === '/moods';
   const center = path === '/account';
-  const label = center ? '账号中心' : journal ? '心情手记' : isStorage(path) ? '对象存储' : '写作后台';
+  const label = center ? '账号中心' : journal ? '心情手记' : isStorage(path) ? '对象存储'
+    : path === '/write' ? '写文章' : '写作后台';
   title(label);
   main.replaceChildren();
-  // Cookies are shared across tabs. Never leave the previous account's files on screen.
-  sessionChanges?.addEventListener('message', () => {
-    if (center || journal || !editing.hasChanges()) void renderRoute();
-  }, { signal });
+  // A sign-out in another tab must hide the old account's work without losing unsaved text.
+  let locked;
+  let checkVersion = 0;
+  async function sessionChange() {
+    if (!isStudio(path) || !editing.hasChanges()) return renderRoute();
+    const version = ++checkVersion;
+    if (!locked) {
+      const panel = main.firstElementChild;
+      locked = { panel, author: signedInAs };
+      panel.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+      panel.hidden = true;
+      const message = notice('登录状态已改变，未保存的正文已隐藏。请在新标签页登录原账号后继续。');
+      const login = anchor('打开账号中心', '/account', 'text-action');
+      login.target = '_blank';
+      login.rel = 'noopener';
+      message.append(' ', login, action('重新检查', sessionChange));
+      main.prepend(message);
+    }
+    const session = await readSession(signal).catch(() => null);
+    if (signal.aborted || version !== checkVersion || !session?.user || session.user.username !== locked?.author) return;
+    locked.panel.hidden = false;
+    main.firstElementChild.remove();
+    locked = null;
+  }
+  sessionChanges?.addEventListener('message', sessionChange, { signal });
   try {
     const mount = center ? (await import('/center.js')).mountCenter
       : journal ? (await import('/moods.js')).mountMoods
@@ -583,7 +617,7 @@ async function renderRoute(moveFocus = false) {
   else accountNav.removeAttribute('aria-current');
   if (path === '/moods') moodNav.setAttribute('aria-current', 'page');
   else moodNav.removeAttribute('aria-current');
-  if (path === '/admin') adminNav.setAttribute('aria-current', 'page');
+  if (isStudio(path)) adminNav.setAttribute('aria-current', 'page');
   else adminNav.removeAttribute('aria-current');
   if (storage) storageNav.setAttribute('aria-current', 'page');
   else storageNav.removeAttribute('aria-current');
@@ -600,7 +634,7 @@ async function renderRoute(moveFocus = false) {
     await ready;
     return;
   }
-  if (path === '/admin' || storage || path === '/moods' || path === '/account') await privatePage(signal, path);
+  if (isStudio(path) || storage || path === '/moods' || path === '/account') await privatePage(signal, path);
   else {
     const match = /^\/articles\/([^/]+)$/.exec(path);
     let id;
@@ -620,7 +654,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin || url.search) return;
   const path = routePath(url.pathname);
-  if (path !== '/' && path !== '/admin' && path !== '/account' && path !== '/moods' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
+  if (path !== '/' && !isStudio(path) && path !== '/account' && path !== '/moods' && !isStorage(path) && !/^\/articles\/[^/]+$/.test(path)) return;
   if (path === routePath(location.pathname)) return;
   event.preventDefault();
   if (!confirmLeaving()) return;
@@ -640,7 +674,7 @@ window.addEventListener('popstate', () => {
 // A history restore can bypass initial loading and reuse an obsolete session.
 function clearOnHide() {
   const path = routePath(location.pathname);
-  return !snapshot && (isStorage(path) || path === '/account' || path === '/moods' || !!main.querySelector('.article-privacy'));
+  return !snapshot && (isStudio(path) || isStorage(path) || path === '/account' || path === '/moods' || !!main.querySelector('.article-privacy'));
 }
 let refreshOnRestore = false;
 window.addEventListener('pagehide', () => {

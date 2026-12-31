@@ -14,6 +14,7 @@
   stroke-width: 1.7;
 }
 .studio-password { position: relative; }
+.studio-member-login { display: block; margin-top: .9rem; text-align: center; color: var(--orange); }
 .studio-password input { padding-inline-end: 48px; }
 .studio-password .button {
   position: absolute;
@@ -37,10 +38,11 @@
 
 /* Article index and desk */
 .admin-top { align-items: center; flex-wrap: wrap; margin-bottom: 1.65rem; }
-.admin-top .panel-heading { margin: 0; }
+.admin-top .panel-heading { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.admin-top .panel-heading p:not(.eyebrow) { margin-top: .25rem; font-size: .92rem; }
 .admin-top .editor-actions .button { gap: .45rem; }
 .admin-top .editor-actions button { background: transparent; border-color: transparent; color: var(--muted); }
-.admin-layout { grid-template-columns: minmax(12rem, 23%) minmax(0, 1fr); gap: clamp(1rem, 2.4vw, 2rem); }
+.admin-layout { grid-template-columns: minmax(14rem, 23%) minmax(0, 1fr); gap: clamp(1rem, 2.4vw, 2rem); }
 .admin-sidebar { position: sticky; top: 1rem; min-width: 0; padding: 0; border: none; background: none; }
 .admin-sidebar-head { padding: .75rem 0; border-bottom: 1px solid var(--line); }
 .admin-sidebar-head .button { min-height: 36px; padding: 5px 10px; color: var(--orange); }

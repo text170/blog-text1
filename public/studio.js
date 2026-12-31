@@ -1,10 +1,7 @@
+import { mountAccount } from './account.js';
+
 export function mountStudio(signal, ui) {
   const { main, editing, element, anchor, action, api, jsonResponse, notice, errorText, publishedTime, articlePath, confirmLeaving, renderRoute, sessionChanged, readingStats } = ui;
-  const css = element('link');
-  css.rel = 'stylesheet';
-  css.href = '/studio.css';
-  document.head.append(css);
-  signal.addEventListener('abort', () => css.remove(), { once: true });
 
   function icon(path) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -62,14 +59,23 @@ export function mountStudio(signal, ui) {
   }
 
   async function admin(signal) {
+    const css = element('link');
+    css.rel = 'stylesheet';
+    css.href = '/studio.css';
+    document.head.append(css);
+    signal.addEventListener('abort', () => css.remove(), { once: true });
     const page = element('section', 'admin-page studio');
     page.append(notice('正在检查登录状态…'));
     main.replaceChildren(page);
     try {
       const { user } = await ui.readSession(signal);
       if (signal.aborted) return;
-      if (user?.role === 'admin') await dashboard(page, signal);
-      else login(page, signal);
+      if (user?.role === 'admin') await dashboard(page, user, note => login(page, signal, note));
+      else if (user) {
+        // Older bookmarks still point to the administrator's sign-in page.
+        history.replaceState(history.state, '', '/write');
+        await renderRoute();
+      } else login(page, signal);
     } catch (error) {
       if (!signal.aborted) page.replaceChildren(notice(errorText(error, '无法打开写作后台'), 'error', () => void renderRoute()));
     }
@@ -109,7 +115,8 @@ export function mountStudio(signal, ui) {
     const submit = element('button', 'button button--primary', '登录');
     submit.type = 'submit';
     const heading = panelHeading('WRITING STUDIO', '写作后台', '登录后可以直接排版、保存草稿和发布文章。');
-    form.append(heading, messages, username, passwordField, submit);
+    form.append(heading, messages, username, passwordField, submit,
+      anchor('使用普通账号写文章', '/write', 'studio-member-login'));
     page.replaceChildren(form);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -120,10 +127,11 @@ export function mountStudio(signal, ui) {
         const { authenticated } = await api('/api/admin/login', signal, 'POST', { password: password.value });
         if (signal.aborted) return;
         if (!authenticated) throw new Error('未能建立登录会话');
-        ui.showAccount({ username: 'admin', role: 'admin' });
+        const user = { username: 'admin', role: 'admin' };
+        ui.showAccount(user);
         sessionChanged();
         password.value = '';
-        await dashboard(page, signal);
+        await dashboard(page, user, note => login(page, signal, note));
       } catch (error) {
         if (signal.aborted) return;
         messages.replaceChildren(notice(errorText(error, '登录失败'), 'error'));
@@ -154,14 +162,12 @@ export function mountStudio(signal, ui) {
     }
   }
 
-  function downloadMarkdown({ title, summary, body, mood, visibility }) {
+  function downloadMarkdown({ title, summary, body, mood, visibility }, author) {
     title = title.trim() || '未命名文章';
     const filename = title.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-');
     const escape = text => text.replace(/[\\`*_~[\]<>]/g, '\\$&');
-    const parts = ['# ' + escape(title)];
-    if (mood || visibility !== 'public') {
-      parts.unshift(['---', ...(mood ? ['mood: ' + mood] : []), 'visibility: ' + visibility, '---'].join('\n'));
-    }
+    const metadata = ['---', 'author: ' + JSON.stringify(author), ...(mood ? ['mood: ' + mood] : []), 'visibility: ' + visibility, '---'];
+    const parts = [metadata.join('\n'), '# ' + escape(title)];
     if (summary.trim()) parts.push('> ' + escape(summary.trim()).replaceAll('\n', '\n> '));
     parts.push(body);
     const blob = new Blob([parts.join('\n\n')], { type: 'text/markdown;charset=utf-8' });
@@ -174,7 +180,7 @@ export function mountStudio(signal, ui) {
       .replace(/!\[[^\[\]\n]*\]\([^()\n]*\)|\]\([^()\n]*\)|<[^<>\n]+>/g, ' ');
   }
 
-  const attachmentPath = '/api/admin/attachments';
+  const attachmentPath = '/api/writer/attachments';
   const attachmentMiB = 1024 * 1024;
   const attachmentExtension = /\.(?:jpe?g|png|webp|gif|pdf|zip)$/i;
   const attachmentSize = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -225,7 +231,7 @@ export function mountStudio(signal, ui) {
     return `${asset.type.startsWith('image/') ? '!' : ''}[${label}](/media/${encodeURIComponent(asset.key)})`;
   }
 
-  function attachmentLibrary(writer, signal, handleFailure) {
+  function attachmentLibrary(writer, signal, handleFailure, authorHeaders) {
     const panel = element('details', 'attachment-library');
     const content = element('div', 'attachment-content');
     const toolbar = element('div', 'attachment-toolbar');
@@ -328,7 +334,7 @@ export function mountStudio(signal, ui) {
     function refreshList() {
       return run(async () => {
         announce('正在载入附件库…');
-        const result = await api(attachmentPath, signal);
+        const result = await api(attachmentPath, signal, 'GET', undefined, authorHeaders);
         if (!active()) return;
         attachments = result.attachments;
         const available = new Set(attachments.map(({ key }) => key));
@@ -341,7 +347,7 @@ export function mountStudio(signal, ui) {
     function remove(asset) {
       if (busy || !window.confirm(`确定删除“${asset.name}”？仍被已保存文章引用的附件不会被删除。`)) return;
       return run(async () => {
-        await api(`${attachmentPath}/${encodeURIComponent(asset.key)}`, signal, 'DELETE', {});
+        await api(`${attachmentPath}/${encodeURIComponent(asset.key)}`, signal, 'DELETE', {}, authorHeaders);
         if (!active()) return;
         selection.delete(asset.key);
         attachments = attachments.filter(({ key }) => key !== asset.key);
@@ -368,7 +374,7 @@ export function mountStudio(signal, ui) {
             if (file.size > 10 * attachmentMiB) throw new Error('文件超过 10 MiB');
             const response = await fetch(attachmentPath, {
               method: 'POST', signal, credentials: 'same-origin', body: file,
-              headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream',
+              headers: { ...authorHeaders, Accept: 'application/json', 'Content-Type': 'application/octet-stream',
                 'X-Blog-Request': '1', 'X-Blog-Filename': encodeURIComponent(file.name) },
             });
             const { attachment } = await jsonResponse(response);
@@ -398,7 +404,7 @@ export function mountStudio(signal, ui) {
       announce('正在打包所选附件…');
       const response = await fetch(`${attachmentPath}/archive`, {
         method: 'POST', signal, credentials: 'same-origin',
-        headers: { Accept: 'application/zip', 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+        headers: { ...authorHeaders, Accept: 'application/zip', 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
         body: JSON.stringify({ keys: [...selection] }),
       });
       if (!response.ok) await jsonResponse(response);
@@ -424,11 +430,15 @@ export function mountStudio(signal, ui) {
   }
 
 
-  async function dashboard(page, signal) {
+  async function dashboard(page, user, showLogin) {
+    page.classList.add('studio');
+    // The cookie may switch accounts in another tab while a draft is open.
+    const authorHeaders = { 'X-Blog-Author': encodeURIComponent(user.username) };
+    const request = (path, method, data) => api('/api/writer' + path, signal, method, data, authorHeaders);
     const [{ default: writing }, { moods }] = await Promise.all([
-      import('/writing-editor.bundle.js').catch(() => ({})), api('/api/admin/moods', signal),
+      import('/writing-editor.bundle.js').catch(() => ({})), request('/moods'),
     ]);
-    const audience = { public: '公开', friends: '朋友可见', private: '仅自己可见' };
+    const audience = { public: '公开', friends: '我的朋友可见', private: '仅自己可见' };
     if (signal.aborted) return;
     const top = element('div', 'admin-top');
     const messages = element('div');
@@ -439,7 +449,7 @@ export function mountStudio(signal, ui) {
     entries.id = 'studio-articles';
     const count = element('span', 'studio-count');
     const compact = matchMedia('(max-width: 800px)');
-    const toggle = action('文章', () => setListOpen(entries.hidden));
+    const toggle = action('我的文章', () => setListOpen(entries.hidden));
     toggle.setAttribute('aria-controls', entries.id);
     toggle.append(count, icon(chevron));
     function setListOpen(open) {
@@ -458,7 +468,8 @@ export function mountStudio(signal, ui) {
 
     function expired() {
       editorController?.abort();
-      login(page, signal, notice('登录已过期，请重新登录。', 'error'));
+      editing.hasChanges = () => false;
+      showLogin(notice('登录已过期，请重新登录。', 'error'));
     }
 
     function handleFailure(target, error, fallback, retry) {
@@ -476,12 +487,13 @@ export function mountStudio(signal, ui) {
       logout.disabled = true;
       messages.replaceChildren(notice('正在退出…'));
       try {
-        await api('/api/admin/logout', signal, 'POST', {});
+        const session = await api('/api/auth/logout', signal, 'POST', {});
         if (!signal.aborted) {
           sessionChanged();
-          void ui.readSession(signal).catch(() => { if (!signal.aborted) ui.showAccount(null); });
+          ui.showAccount(null, session.registrationEnabled);
           editorController?.abort();
-          login(page, signal, notice('已退出登录。', 'good'));
+          editing.hasChanges = () => false;
+          showLogin(notice('已退出登录。', 'good'));
         }
       } catch (error) {
         handleFailure(messages, error, '退出失败');
@@ -524,7 +536,7 @@ export function mountStudio(signal, ui) {
       const version = ++listVersion;
       if (showLoading) entries.replaceChildren(notice('正在载入…'));
       try {
-        const result = await api('/api/admin/articles', signal);
+        const result = await request('/articles');
         if (signal.aborted || version !== listVersion || !entries.isConnected) return;
         articles = result.articles;
         renderList();
@@ -541,7 +553,7 @@ export function mountStudio(signal, ui) {
       renderList();
       editor.replaceChildren(notice('正在载入文章…'));
       try {
-        const { article } = await api(`/api/admin/articles/${encodeURIComponent(id)}`, signal);
+        const { article } = await request(`/articles/${encodeURIComponent(id)}`);
         if (signal.aborted || version !== selectedVersion || !editor.isConnected) return;
         displayEditor(article);
         editor.querySelector('h2').focus();
@@ -616,7 +628,7 @@ export function mountStudio(signal, ui) {
       function content() {
         return { title: titleInput.value, summary: summaryInput.value, body: writer.value(), mood: mood.value, visibility: visibility.value };
       }
-      const download = action('下载 Markdown', () => downloadMarkdown(content()));
+      const download = action('下载 Markdown', () => downloadMarkdown(content(), user.username));
       download.prepend(icon('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'));
       download.title = '下载当前内容，包含未保存的修改。附件只保留链接。';
       footer.append(stats, download);
@@ -629,7 +641,7 @@ export function mountStudio(signal, ui) {
         const published = saved?.status === 'published';
         draft.textContent = published ? '转为草稿' : '保存草稿';
         publish.textContent = published ? '保存并更新' : '发布文章';
-        if (visibility.value !== 'public') publish.textContent = published ? '保存修改' : '发布 · ' + audience[visibility.value];
+        if (visibility.value !== 'public') publish.textContent = published ? '保存修改' : visibility.value === 'friends' ? '发布 · 朋友可见' : '发布 · 仅自己可见';
         const shortcut = published ? publish : draft;
         const other = published ? draft : publish;
         shortcut.setAttribute('aria-keyshortcuts', 'Control+S Meta+S');
@@ -656,8 +668,8 @@ export function mountStudio(signal, ui) {
         writer.setReadOnly(true);
         formMessages.replaceChildren(notice('正在保存…'));
         try {
-          const path = saved ? `/api/admin/articles/${encodeURIComponent(saved.id)}` : "/api/admin/articles";
-          const { article } = await api(path, signal, saved ? 'PUT' : 'POST', { ...fields, status });
+          const path = saved ? `/articles/${encodeURIComponent(saved.id)}` : '/articles';
+          const { article } = await request(path, saved ? 'PUT' : 'POST', { ...fields, status });
           if (signal.aborted || !form.isConnected) return;
           saved = { ...fields, status, ...article };
           selectedId = String(saved.id);
@@ -685,7 +697,7 @@ export function mountStudio(signal, ui) {
       const draft = action('保存草稿', () => void save('draft'));
       const publish = action('发布文章', () => void save('published'), true);
       document.addEventListener('keydown', event => {
-        if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
+        if (page.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
           || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
         event.preventDefault();
         if (event.repeat || saving || form.querySelector('dialog[open]')) return;
@@ -698,7 +710,7 @@ export function mountStudio(signal, ui) {
       updateButtons();
       form.append(
         head, formMessages, field('标题（必填）', titleInput), field('摘要', summaryInput),
-        labels, writer.panel, footer, attachmentLibrary(writer, controller.signal, handleFailure),
+        labels, writer.panel, footer, attachmentLibrary(writer, controller.signal, handleFailure, authorHeaders),
       );
       editor.replaceChildren(form);
       if (freshFocus) titleInput.focus();
@@ -709,7 +721,7 @@ export function mountStudio(signal, ui) {
     storage.prepend(icon('M3 6a1 1 0 0 1 1-1h6l2 2h8a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18'));
     logout.prepend(icon('M11 4H4v16h7M9 12h12m-4-4 4 4-4 4'));
     actions.append(storage, logout);
-    top.append(panelHeading('WRITING STUDIO', '写作后台'), actions);
+    top.append(panelHeading('WRITING STUDIO', user.role === 'admin' ? '写作后台' : '写文章', '作者 · ' + user.username), actions);
     const listHeading = element('h2');
     listHeading.append(toggle);
     const create = action('新建', () => {
@@ -728,5 +740,10 @@ export function mountStudio(signal, ui) {
     await loadList(true);
   }
 
-  return admin(signal);
+  if (/^\/admin\/?$/.test(location.pathname)) return admin(signal);
+  return mountAccount(signal, ui, {
+    label: '写文章', eyebrow: 'WRITING STUDIO', stylesheet: '/studio.css',
+    description: '登录后可以保存草稿和发布文章。文章会署上你的用户名。',
+    open: (page, _signal, _ui, user, showLogin) => dashboard(page, user, showLogin),
+  });
 }
