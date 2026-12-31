@@ -68,14 +68,7 @@ function renderSanitizedMarkdown(prose, html) {
   prose.innerHTML = typeof html === 'string' ? html : '';
 }
 
-async function api(path, signal, method, data) {
-  const response = await fetch(path, {
-    method: method || 'GET', signal, credentials: 'same-origin',
-    headers: data === undefined ? { Accept: 'application/json' } : {
-      Accept: 'application/json', 'Content-Type': 'application/json', 'X-Blog-Request': '1',
-    },
-    body: data === undefined ? undefined : JSON.stringify(data),
-  });
+async function jsonResponse(response) {
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     const message = typeof result?.error === 'string' ? result.error : `请求失败（${response.status}）`;
@@ -84,6 +77,17 @@ async function api(path, signal, method, data) {
     throw error;
   }
   return result;
+}
+
+async function api(path, signal, method, data) {
+  const response = await fetch(path, {
+    method: method || 'GET', signal, credentials: 'same-origin',
+    headers: data === undefined ? { Accept: 'application/json' } : {
+      Accept: 'application/json', 'Content-Type': 'application/json', 'X-Blog-Request': '1',
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  return jsonResponse(response);
 }
 
 function errorText(error, fallback) {
@@ -294,6 +298,271 @@ function confirmLeaving() {
   return !hasChanges() || window.confirm('当前文章有未保存的修改。确定要离开编辑吗？');
 }
 
+const attachmentPath = '/api/admin/attachments';
+const attachmentMiB = 1024 * 1024;
+const attachmentExtension = /\.(?:jpe?g|png|webp|gif|pdf|zip)$/i;
+const attachmentSize = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+
+function formatAttachmentSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  return bytes < attachmentMiB ? `${attachmentSize.format(bytes / 1024)} KiB` : `${attachmentSize.format(bytes / attachmentMiB)} MiB`;
+}
+
+async function compressAttachment(file) {
+  if (!/\.(?:jpe?g|png)$/i.test(file.name) || typeof createImageBitmap !== 'function') return file;
+  let bitmap;
+  try {
+    const isPng = /\.png$/i.test(file.name);
+    const prefix = new DataView(await file.slice(0, isPng ? 256 * 1024 : 3).arrayBuffer());
+    if (isPng) {
+      if (prefix.byteLength < 8 || prefix.getUint32(0) !== 0x89504e47 || prefix.getUint32(4) !== 0x0d0a1a0a) return file;
+      // Animated PNG declares acTL before IDAT. If the prefix is inconclusive, keep the original.
+      let stillImage = false;
+      for (let offset = 8; offset + 8 <= prefix.byteLength;) {
+        const chunk = prefix.getUint32(offset + 4);
+        if (chunk === 0x6163544c) return file; // acTL
+        if (chunk === 0x49444154) { stillImage = true; break; } // IDAT
+        offset += prefix.getUint32(offset) + 12;
+      }
+      if (!stillImage) return file;
+    } else if (prefix.byteLength < 3 || prefix.getUint16(0) !== 0xffd8 || prefix.getUint8(2) !== 0xff) return file;
+    bitmap = await createImageBitmap(file);
+    const ratio = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.82));
+    return blob?.type === 'image/webp' && blob.size < file.size
+      ? new File([blob], file.name.replace(/\.[^.]+$/, '.webp'), { type: blob.type }) : file;
+  } catch {
+    return file;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+function attachmentMarkdown(asset) {
+  const label = asset.name.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').replace(/[\\\[\]()!\x60*_~<>&|]/g, '\\$&');
+  return `${asset.type.startsWith('image/') ? '!' : ''}[${label}](/media/${encodeURIComponent(asset.key)})`;
+}
+
+function attachmentLibrary(bodyInput, signal, handleFailure) {
+  const panel = element('details', 'attachment-library');
+  const content = element('div', 'attachment-content');
+  const toolbar = element('div', 'attachment-toolbar');
+  const messages = element('div', 'attachment-messages');
+  const results = element('div', 'attachment-results');
+  const stats = element('p', 'attachment-hint');
+  stats.setAttribute('aria-live', 'polite');
+  const files = element('input', 'attachment-files');
+  files.type = 'file';
+  files.multiple = true;
+  files.accept = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.zip';
+  files.setAttribute('aria-label', '选择要上传的附件');
+  const optimize = element('input');
+  optimize.type = 'checkbox';
+  optimize.checked = true;
+  const optimizeLabel = element('label', 'attachment-option');
+  optimizeLabel.append(optimize, '压缩 JPEG / PNG 为 WebP（最长边 1920 像素；保留原动画和更小的原图）');
+  const selection = new Set();
+  let attachments = [];
+  let busy = false;
+  let loaded = false;
+  function active() { return !signal.aborted && panel.isConnected; }
+  function announce(text, type) { messages.replaceChildren(notice(text, type)); }
+  function updateControls() {
+    const selected = attachments.filter(({ key }) => selection.has(key));
+    const bytes = selected.reduce((sum, asset) => sum + asset.size, 0);
+    const tooMany = selected.length > 20 || bytes > 50 * attachmentMiB;
+    stats.textContent = `共 ${attachments.length} 个附件 · 已选 ${selected.length} 个（${formatAttachmentSize(bytes)}）${tooMany ? ' · 超出 ZIP 打包上限' : ''}`;
+    archive.disabled = busy || !selected.length || tooMany;
+    refresh.disabled = busy;
+    optimize.disabled = busy;
+    files.disabled = busy;
+    results.setAttribute('aria-busy', String(busy));
+    for (const control of results.querySelectorAll('[data-attachment-action]')) control.disabled = busy;
+  }
+  function insert(asset) {
+    if (!active() || bodyInput.readOnly) return;
+    const start = bodyInput.selectionStart;
+    const end = bodyInput.selectionEnd;
+    const text = attachmentMarkdown(asset);
+    const spacer = start > 0 && /[!\\]/.test(bodyInput.value[start - 1]) ? ' ' : '';
+    if (bodyInput.value.length - (end - start) + spacer.length + text.length > bodyInput.maxLength) {
+      announce('插入附件会超出正文长度上限。', 'error');
+      return;
+    }
+    bodyInput.setRangeText(spacer + text, start, end, 'end');
+    bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    bodyInput.focus();
+  }
+  function render() {
+    if (!attachments.length) {
+      results.replaceChildren(element('p', 'attachment-hint', '附件库暂时为空。'));
+      return;
+    }
+    const list = element('ul', 'attachment-list');
+    for (const asset of attachments) {
+      const row = element('li', 'attachment-row');
+      const label = element('label', 'attachment-file');
+      const check = element('input');
+      check.type = 'checkbox';
+      check.checked = selection.has(asset.key);
+      check.addEventListener('change', () => {
+        if (check.checked) selection.add(asset.key);
+        else selection.delete(asset.key);
+        updateControls();
+      });
+      const info = element('span', 'attachment-info');
+      info.append(element('strong', '', asset.name), element('small', '', `${formatAttachmentSize(asset.size)} · `));
+      info.lastElementChild.append(publishedTime(asset.createdAt));
+      label.append(check, info);
+      const actions = element('div', 'attachment-actions');
+      const path = `${attachmentPath}/${encodeURIComponent(asset.key)}`;
+      const insertion = action('插入正文', () => insert(asset));
+      insertion.setAttribute('aria-label', `插入 ${asset.name} 到正文`);
+      const removal = action('删除', () => void remove(asset));
+      removal.setAttribute('aria-label', `删除 ${asset.name}`);
+      for (const button of [insertion, removal]) button.dataset.attachmentAction = '';
+      actions.append(insertion);
+      if (asset.type.startsWith('image/')) {
+        const view = anchor('预览↗', path, 'button');
+        view.target = '_blank';
+        view.rel = 'noopener';
+        view.setAttribute('aria-label', `在新标签页预览 ${asset.name}`);
+        actions.append(view);
+      }
+      const download = anchor('下载', `${path}?download=1`, 'button');
+      download.setAttribute('aria-label', `下载 ${asset.name}`);
+      actions.append(download, removal);
+      row.append(label, actions);
+      list.append(row);
+    }
+    results.replaceChildren(list);
+  }
+
+  async function run(operation, fallback, retry) {
+    if (!active() || busy) return;
+    busy = true;
+    updateControls();
+    messages.replaceChildren();
+    try {
+      await operation();
+    } catch (error) {
+      if (active()) handleFailure(messages, error, fallback, retry);
+    } finally {
+      busy = false;
+      if (active()) updateControls();
+    }
+  }
+  function refreshList() {
+    return run(async () => {
+      announce('正在载入附件库…');
+      const result = await api(attachmentPath, signal);
+      if (!active()) return;
+      attachments = result.attachments;
+      const available = new Set(attachments.map(({ key }) => key));
+      for (const key of selection) if (!available.has(key)) selection.delete(key);
+      loaded = true;
+      messages.replaceChildren();
+      render();
+    }, '无法载入附件库', refreshList);
+  }
+  function remove(asset) {
+    if (busy || !window.confirm(`确定删除“${asset.name}”？仍被已保存文章引用的附件不会被删除。`)) return;
+    return run(async () => {
+      await api(`${attachmentPath}/${encodeURIComponent(asset.key)}`, signal, 'DELETE', {});
+      if (!active()) return;
+      selection.delete(asset.key);
+      attachments = attachments.filter(({ key }) => key !== asset.key);
+      render();
+      announce('附件已删除。', 'good');
+    }, '删除附件失败');
+  }
+  files.addEventListener('change', () => {
+    const queue = Array.from(files.files);
+    const shouldOptimize = optimize.checked;
+    files.value = '';
+    if (!queue.length) return;
+    void run(async () => {
+      const failures = [];
+      let uploaded = 0;
+      for (const [index, source] of queue.entries()) {
+        if (!active()) return;
+        announce(`正在处理 ${index + 1} / ${queue.length}：${source.name}`);
+        try {
+          if (!attachmentExtension.test(source.name)) throw new Error('不支持此文件类型');
+          const file = shouldOptimize ? await compressAttachment(source) : source;
+          if (!active()) return;
+          if (!file.size) throw new Error('不能上传空文件');
+          if (file.size > 10 * attachmentMiB) throw new Error('文件超过 10 MiB');
+          const response = await fetch(attachmentPath, {
+            method: 'POST', signal, credentials: 'same-origin', body: file,
+            headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream',
+              'X-Blog-Request': '1', 'X-Blog-Filename': encodeURIComponent(file.name) },
+          });
+          const { attachment } = await jsonResponse(response);
+          if (!active()) return;
+          attachments = [attachment, ...attachments.filter(({ key }) => key !== attachment.key)];
+          uploaded++;
+          render();
+          updateControls();
+        } catch (error) {
+          if (!active()) return;
+          if (error.status === 401) throw error;
+          failures.push(`${source.name}：${error instanceof TypeError ? '网络请求失败' : error.message}`);
+        }
+      }
+      if (failures.length) {
+        const summary = notice(`已上传 ${uploaded} / ${queue.length} 个文件。`, 'error');
+        const details = element('ul', 'attachment-errors');
+        for (const failure of failures) details.append(element('li', '', failure));
+        const report = element('div');
+        report.append(summary, details);
+        messages.replaceChildren(report);
+      } else announce(`已上传 ${uploaded} 个文件。可从附件库插入正文。`, 'good');
+    }, '上传失败');
+  });
+  const refresh = action('刷新附件库', refreshList);
+  const archive = action('下载所选 ZIP', () => void run(async () => {
+    announce('正在打包所选附件…');
+    const response = await fetch(`${attachmentPath}/archive`, {
+      method: 'POST', signal, credentials: 'same-origin',
+      headers: { Accept: 'application/zip', 'Content-Type': 'application/json', 'X-Blog-Request': '1' },
+      body: JSON.stringify({ keys: [...selection] }),
+    });
+    if (!response.ok) await jsonResponse(response);
+    const blob = await response.blob();
+    if (!active()) return;
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = anchor('', url);
+      link.download = 'attachments.zip';
+      link.hidden = true;
+      panel.append(link);
+      try { link.click(); } finally { link.remove(); }
+      announce('ZIP 下载已开始。', 'good');
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  }, '无法下载 ZIP'));
+  toolbar.append(files, refresh, archive);
+  content.append(
+    element('p', 'attachment-hint', '可选择多个 JPG、JPEG、PNG、WebP、GIF、PDF、ZIP 文件，每个上传文件最多 10 MiB；ZIP 打包最多 20 个附件、总计 50 MiB。'),
+    toolbar, optimizeLabel, stats, messages, results,
+  );
+  panel.append(element('summary', '', '附件库 · 上传与复用'), content);
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !loaded) void refreshList();
+  });
+  updateControls();
+  return panel;
+}
+
+
 async function dashboard(page, signal) {
   const top = element('div', 'admin-top');
   const messages = element('div');
@@ -307,8 +576,10 @@ async function dashboard(page, signal) {
   let articles = [];
   let saving = false;
   let listVersion = 0;
+  let attachmentController;
 
   function expired() {
+    attachmentController?.abort();
     login(page, signal, notice('登录已过期，请重新登录。', 'error'));
   }
 
@@ -328,7 +599,10 @@ async function dashboard(page, signal) {
     messages.replaceChildren(notice('正在退出…'));
     try {
       await api('/api/admin/logout', signal, 'POST', {});
-      if (!signal.aborted) login(page, signal, notice('已退出登录。', 'good'));
+      if (!signal.aborted) {
+        attachmentController?.abort();
+        login(page, signal, notice('已退出登录。', 'good'));
+      }
     } catch (error) {
       handleFailure(messages, error, '退出失败');
     } finally {
@@ -371,6 +645,7 @@ async function dashboard(page, signal) {
   }
 
   async function openArticle(id) {
+    attachmentController?.abort();
     const version = ++selectedVersion;
     selectedId = id;
     hasChanges = () => false;
@@ -387,6 +662,10 @@ async function dashboard(page, signal) {
   }
 
   function displayEditor(record, freshFocus = false) {
+    attachmentController?.abort();
+    const controller = new AbortController();
+    attachmentController = controller;
+    signal.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
     selectedVersion++;
     let saved = record;
     selectedId = saved ? String(saved.id) : null;
@@ -508,6 +787,7 @@ async function dashboard(page, signal) {
     form.append(
       field('标题（必填）', titleInput), field('摘要', summaryInput, '用于首页文章卡片。'),
       field('正文（Markdown）', bodyInput, '支持标题、引用、列表和代码块。'),
+      attachmentLibrary(bodyInput, controller.signal, handleFailure),
       controls, formMessages, previewPanel,
     );
     editor.replaceChildren(head, form);

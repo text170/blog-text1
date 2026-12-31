@@ -5,6 +5,7 @@
   "description": "An editable personal blog with local and Tencent Cloud COS storage",
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
+    "stage:pages": "node --env-file-if-exists=.env scripts/stage-pages.js",
     "build:pages": "node scripts/build-pages.js",
     "test": "node --test --experimental-test-isolation=none"
   },
@@ -14,6 +15,8 @@
   "dependencies": {
     "cos-nodejs-sdk-v5": "3.0.0",
     "express": "5.3.0",
+    "fflate": "0.8.4",
+    "file-type": "22.4.0",
     "marked": "18.4.5",
     "sanitize-html": "2.19.0"
   }

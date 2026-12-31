@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { once } = require("node:events");
+const { unzipSync } = require("fflate");
 const { createApp } = require("../src/server");
 
 const env = { BLOG_ADMIN_PASSWORD: "temporary-test-passphrase", BLOG_DEMO_CONTENT: "true" };
@@ -103,4 +104,63 @@ test("administrator can save, preview, publish and withdraw a persisted article"
 
 test("production refuses to start without a password", async () => {
   await assert.rejects(createApp({ ...env, NODE_ENV: "production", BLOG_ADMIN_PASSWORD: "" }), /BLOG_ADMIN_PASSWORD/);
+});
+
+test("attachments stay private until publication, can be archived, and cannot be deleted while referenced", async () => {
+  const login = await send("/api/admin/login", "POST", { password: env.BLOG_ADMIN_PASSWORD });
+  const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+  const library = "/api/admin/attachments";
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT9sAAAAASUVORK5CYII=", "base64");
+  function upload(name, bytes, { authenticated = true, marker = true } = {}) {
+    return fetch(`${base}${library}`, { method: "POST", headers: {
+      "Content-Type": "application/octet-stream", "X-Blog-Filename": encodeURIComponent(name),
+      ...(authenticated ? { Cookie: cookie } : {}), ...(marker ? { "X-Blog-Request": "1" } : {}),
+    }, body: bytes });
+  }
+  assert.equal((await upload("照片.png", png, { authenticated: false })).status, 401);
+  assert.equal((await upload("照片.png", png, { marker: false })).status, 403);
+  assert.equal((await upload("test.svg", png)).status, 415);
+  assert.equal((await upload("fake.jpg", png)).status, 415);
+  assert.equal((await upload("big.png", Buffer.alloc(10 * 1024 * 1024 + 1))).status, 413);
+  const result = await upload("照片 (1).png", png);
+  assert.equal(result.status, 201);
+  const { attachment } = await result.json();
+  assert.equal(attachment.name, "照片 (1).png");
+  assert.equal(attachment.type, "image/png");
+  assert.equal(attachment.size, png.length);
+  const key = attachment.key;
+  assert.equal((await get(library)).status, 401);
+  assert.deepEqual((await (await get(library, cookie)).json()).attachments, [attachment]);
+  const managedUrl = `/media/${key}`;
+  const privateUrl = `${library}/${key}`;
+  const baseArticle = { title: "附件测试", summary: "", status: "draft" };
+  const body = `![照片](${managedUrl})`;
+  assert.equal((await get(managedUrl)).status, 404);
+  assert.equal((await get(privateUrl)).status, 401);
+  assert.equal((await get(privateUrl, cookie)).headers.get("content-type"), "image/png");
+  assert.match((await get(`${privateUrl}?download=1`, cookie)).headers.get("content-disposition"), /^attachment/);
+  const preview = await send("/api/admin/preview", "POST", { body }, { cookie });
+  assert.ok((await preview.json()).html.includes(privateUrl));
+  const missing = "00000000-0000-0000-0000-000000000000.png";
+  assert.equal((await send("/api/admin/articles", "POST", { ...baseArticle, body: `![缺失](/media/${missing})` }, { cookie })).status, 400);
+  const created = await send("/api/admin/articles", "POST", { ...baseArticle, body }, { cookie });
+  assert.equal(created.status, 201);
+  const { article } = await created.json();
+  const adminArticle = `/api/admin/articles/${article.id}`;
+  assert.equal((await send(privateUrl, "DELETE", {}, { cookie })).status, 409);
+  const archive = await send(`${library}/archive`, "POST", { keys: [key, key] }, { cookie });
+  assert.equal(archive.status, 200);
+  const files = unzipSync(new Uint8Array(await archive.arrayBuffer()));
+  assert.deepEqual(Object.keys(files), ["01-照片 (1).png"]);
+  assert.deepEqual(Buffer.from(files["01-照片 (1).png"]), png);
+  assert.equal((await send(adminArticle, "PUT", { ...baseArticle, body, status: "published" }, { cookie })).status, 200);
+  const exposed = await get(managedUrl);
+  assert.equal(exposed.status, 200);
+  assert.equal(exposed.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Buffer.from(await exposed.arrayBuffer()), png);
+  assert.ok((await (await get(`/api/articles/${article.id}`)).json()).article.html.includes(managedUrl));
+  assert.equal((await send(adminArticle, "PUT", { ...baseArticle, body: "代码示例：`" + managedUrl + "`" }, { cookie })).status, 200);
+  assert.equal((await get(managedUrl)).status, 404);
+  assert.equal((await send(privateUrl, "DELETE", {}, { cookie })).status, 200);
+  assert.equal((await get(privateUrl, cookie)).status, 404);
 });

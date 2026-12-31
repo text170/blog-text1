@@ -144,6 +144,25 @@ button:disabled { cursor: wait; opacity: .65; }
 .editor-actions { justify-content: flex-start; }
 .editor-preview { margin-top: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; }
 .editor-preview h3 { margin: 0 0 .75rem; padding-bottom: .45rem; border-bottom: 1px solid var(--line); font-family: var(--serif); }
+.attachment-library { min-width: 0; margin-bottom: 1rem; border: 1px solid var(--line); border-radius: 8px; background: #f8f0e1; }
+.attachment-library summary { padding: .6rem .8rem; color: var(--plum); font-weight: 700; cursor: pointer; }
+.attachment-library[open] summary { border-bottom: 1px solid var(--line); }
+.attachment-content { display: grid; gap: .65rem; padding: .8rem; }
+.attachment-toolbar, .attachment-actions { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.attachment-files { flex: 1 1 13rem; min-width: 0; max-width: 100%; font-size: .85rem; }
+.attachment-option, .attachment-file { display: flex; align-items: flex-start; gap: .45rem; color: var(--ink); cursor: pointer; }
+.attachment-option, .attachment-hint, .attachment-info small { font-size: .82rem; }
+.attachment-option input, .attachment-file input { flex: none; margin: .35em 0 0; accent-color: var(--plum); }
+.attachment-hint, .attachment-info small { margin: 0; color: var(--muted); }
+.attachment-messages:empty { display: none; }
+.attachment-messages .notice { margin-bottom: 0; }
+.attachment-errors { margin: .4rem 0 0; padding-left: 1.35rem; color: var(--orange); overflow-wrap: anywhere; }
+.attachment-list { display: grid; gap: .45rem; margin: 0; padding: 2px; list-style: none; max-height: 22rem; overflow: auto; }
+.attachment-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
+.attachment-file { flex: 1 1 10rem; min-width: 0; }
+.attachment-info { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.attachment-actions .button { min-height: 36px; font-size: .82rem; padding: 5px 8px; }
+.attachment-library .button:disabled { cursor: default; }
 @media (max-width: 850px) {
   .shell { width: calc(100% - 56px); }
   .hero { gap: 24px; }

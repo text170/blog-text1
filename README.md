@@ -32,7 +32,24 @@ npm.cmd start
 
 首次启用时，在 GitHub 仓库的 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。随后推送到 `main` 会自动构建和发布，也可以手动运行 **Publish GitHub Pages** 工作流。
 
-静态版没有写作后台。它只发布版本库内 `src/demo-articles.js` 中标记为 `published` 的文章，不读取 `.env`、本地数据目录或 COS。本地后台保存的文章不会自动同步到 Pages；需要上线的内容须明确纳入 Git，并由工作流重新发布。不要把私人草稿写进公开仓库。
+静态版没有写作后台。构建只发布版本库内的公开示例和 `pages-content/` 下显式选入的公开文章及其引用的附件，不读取 `.env`、本地数据目录或 COS。
+
+在本地后台发布文章后，点击「查看公开文章」，复制地址末尾的 UUID，然后执行：
+
+```powershell
+npm.cmd run stage:pages -- <文章UUID>
+npm.cmd run build:pages
+git status --short
+```
+
+`stage:pages` 仅从本地存储复制指定已发布文章及正文实际引用的附件，不会自动提交。请核对 `pages-content/`，再将确认可公开的文件提交到 Git 并推送。若要撤下静态文章，移除它的快照和不再引用的附件后重新部署；本地撤回不会自动修改 Pages，已提交的文件也可能仍保留在 Git 历史中。
+
+## 附件上传与管理
+
+- 打开本地写作后台，在正文下方展开「附件库 · 上传与复用」。支持批量上传 JPEG、PNG、WebP、GIF、PDF 和 ZIP，单文件上限 10 MiB，并由服务端检查文件签名。
+- 默认在浏览器中尝试压缩 JPEG/PNG：最长边缩至 1920 像素以内并转为 WebP，仅在变小且压缩成功时使用新文件，也可取消勾选。GIF、动画 PNG、WebP、PDF 和 ZIP 保留原样。
+- 可以把图片或下载链接插入正文光标位置。勾选附件可打包下载 ZIP（最多 20 个、总计 50 MiB）；现有压缩文件直接打包，不做重复压缩。ZIP 使用 MIT 许可的 [fflate](https://github.com/101arrowz/fflate)，文件签名检查使用 MIT 许可的 [file-type](https://github.com/sindresorhus/file-type)。
+- 附件上传后先留在本地 `BLOG_DATA_DIR` 的 `attachments/`，只有被已发布文章引用时才能公开访问。删除前须从所有文章（包括草稿）中移除引用并保存。备份时请包含该目录。
 
 ## 腾讯云 COS
 
@@ -46,7 +63,7 @@ npm.cmd start
 | `COS_SECRET_ID` / `COS_SECRET_KEY` | 专用子账号访问密钥，留在服务端 |
 | `COS_PREFIX` | 博客专用对象前缀，默认 `blog/articles/` |
 
-按最小权限配置：应用需要在桶中列举指定前缀，并读取、写入其中的对象（`cos:GetBucket`、`cos:GetObject`、`cos:PutObject`）。建议开启 COS 对象版本控制并设定生命周期。文章以单篇 JSON 存储；COS 模式不会导入本地数据或自动创建示例文章，切换前请备份本地 `data/`。这个版本不包含图片上传，可在 Markdown 中引用 HTTPS 图片。
+按最小权限配置：应用需要在桶中列举指定前缀，并读取、写入其中的对象（`cos:GetBucket`、`cos:GetObject`、`cos:PutObject`）。建议开启 COS 对象版本控制并设定生命周期。文章以单篇 JSON 存储；COS 模式不会导入本地数据或自动创建示例文章，切换前请备份本地 `data/`。附件仍保存在 `BLOG_DATA_DIR`，不会自动上传 COS；若运行常驻服务，请使用持久卷，且不要让多个独立实例同时写入。
 
 ## 公网部署（Docker Compose + Caddy）
 
@@ -59,7 +76,7 @@ npm.cmd start
 
 ## 发布代码与后续扩展
 
-只有代码和示例内容进入 Git，运行数据、`.env` 和依赖目录不提交。撤销任何已公开的令牌后，用 Git Credential Manager 的浏览器授权或 SSH 配置 GitHub，再运行：
+只有代码、示例和明确导出的公开快照进入 Git，运行数据、`.env` 和依赖目录不提交。撤销任何已公开的令牌后，用 Git Credential Manager 的浏览器授权或 SSH 配置 GitHub，再运行：
 
 ```text
 git remote add origin https://github.com/你的账号/你的仓库.git
