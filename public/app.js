@@ -334,7 +334,28 @@ function articleTools(id, signal) {
   });
   copy.className = 'text-action copy-link';
   copy.setAttribute('aria-live', 'polite');
-  const print = action('打印', () => window.print());
+  const print = action('打印', async () => {
+    // Images well below the fold may still be waiting for a scroll.
+    const pending = [...tools.closest('article').querySelectorAll('.prose img')]
+      .filter(image => !image.complete);
+    if (pending.length) {
+      print.disabled = true;
+      print.textContent = '准备打印…';
+      let timer;
+      try {
+        const images = pending.map(async image => {
+          image.loading = 'eager';
+          await image.decode();
+        });
+        await Promise.race([Promise.allSettled(images), new Promise(resolve => { timer = setTimeout(resolve, 3500); })]);
+      } finally {
+        clearTimeout(timer);
+        print.disabled = false;
+        print.textContent = '打印';
+      }
+    }
+    if (!signal.aborted) window.print();
+  });
   print.className = 'text-action print-article';
   print.title = '打印文章或在打印窗口中另存为 PDF';
   const actions = element('div', 'reader-actions');
