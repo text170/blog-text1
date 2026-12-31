@@ -1,0 +1,9 @@
+node_modules/
+.npm-cache/
+data/
+.env
+.env.*
+!.env.example
+coverage/
+.blog-test-*/
+npm-debug.log*

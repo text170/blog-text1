@@ -1,0 +1,19 @@
+{
+  "name": "paper-and-pixels",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An editable personal blog with local and Tencent Cloud COS storage",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test --experimental-test-isolation=none"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "cos-nodejs-sdk-v5": "3.0.0",
+    "express": "5.3.0",
+    "marked": "18.4.5",
+    "sanitize-html": "2.19.0"
+  }
+}

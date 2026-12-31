@@ -1,0 +1,30 @@
+services:
+  blog:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      BLOG_DATA_DIR: /app/data
+    volumes:
+      - blog_data:/app/data
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      BLOG_DOMAIN: ${BLOG_DOMAIN:?请在 .env 配置 BLOG_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - blog
+    restart: unless-stopped
+volumes:
+  blog_data:
+  caddy_data:
+  caddy_config:
