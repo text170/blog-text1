@@ -1,10 +1,21 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { renderMarkdown } = require("../src/server");
-const { parseVisual, serializer, pictureAttributes } = require("../src/editor/markdown");
+const { parseVisual, serializer, pictureAttributes, editorImageSource } = require("../src/editor/markdown");
 const { validInlineImage, inlineImageLimit } = require("../src/image-source");
 
 const tiny = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+test("the authenticated editor previews private attachments without changing the saved link", () => {
+  const key = "abc12345-6666-4444-aaaa-0123456789ab.png";
+  const source = `![图片](/media/${key})`;
+  const doc = parseVisual(source);
+  assert.equal(editorImageSource(doc.firstChild.firstChild.attrs.src), `/api/admin/attachments/${key}`);
+  assert.equal(serializer.serialize(doc), source);
+  assert.equal(editorImageSource("javascript:void(0)"), null);
+  assert.equal(editorImageSource(tiny), tiny);
+  assert.equal(editorImageSource("https://example.org/a.png"), "https://example.org/a.png");
+});
 
 test("visual Markdown keeps formatting, safe pictures, and document structure", () => {
   const body = `## 标题\n\n**粗体**、*斜体*、~~删除线~~、\`代码\`\n\n> 引用\n\n- 要点\n\n![小图](${tiny})\n\n[原文](https://example.com)`;

@@ -6,7 +6,7 @@ const { baseKeymap, chainCommands, exitCode, setBlockType, toggleMark, wrapIn, l
 const { wrapInList, splitListItem, sinkListItem, liftListItem } = require("prosemirror-schema-list");
 const { inputRules, InputRule, wrappingInputRule, textblockTypeInputRule, undoInputRule } = require("prosemirror-inputrules");
 const { inlineImageLimit } = require("../image-source");
-const { writingSchema: schema, parseVisual, serializer, validLink, pictureAttributes } = require("./markdown");
+const { writingSchema: schema, parseVisual, serializer, validLink, pictureAttributes, editorImageSource } = require("./markdown");
 
 const limit = 50_000;
 const { nodes, marks } = schema;
@@ -84,6 +84,18 @@ function createWritingEditor(source, { onChange = () => {}, signal } = {}) {
     state: EditorState.create({ schema, doc: initialDoc ?? undefined, plugins: extensions }),
     attributes: { class: "prose visual-writing-input", role: "textbox", "aria-label": "可视化正文", "aria-multiline": "true", spellcheck: "false" },
     editable: () => visual && !readOnly,
+    nodeViews: {
+      image({ attrs }) {
+        const dom = make("img");
+        dom.alt = attrs.alt ?? "";
+        dom.draggable = false;
+        dom.referrerPolicy = "no-referrer";
+        if (attrs.title) dom.title = attrs.title;
+        const src = editorImageSource(attrs.src);
+        if (src) dom.src = src;
+        return { dom };
+      },
+    },
     handleClick: (_view, _pos, event) => {
       if (event.target.closest?.("a")) event.preventDefault();
       return false;

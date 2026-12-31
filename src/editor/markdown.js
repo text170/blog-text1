@@ -59,6 +59,13 @@ function parseVisual(source) {
   try { return parser.parse(source); } catch { return null; }
 }
 
+// Only the live editor may fetch draft media. Clipboard and persisted Markdown
+// keep the canonical public path so the admin endpoint cannot leak into a post.
+function editorImageSource(source) {
+  if (!validImageSource(source)) return null;
+  return source.replace(/^\/media\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.](?:jpg|png|webp|gif))$/, "/api/admin/attachments/$1");
+}
+
 function pictureAttributes(value) {
   const source = value.trim();
   if (/^(?:https:\/\/|data:image\/|\.{0,2}\/)/i.test(source) && validImageSource(source)) {
@@ -81,4 +88,4 @@ function pictureAttributes(value) {
   return null;
 }
 
-module.exports = { writingSchema, parseVisual, serializer, validLink, pictureAttributes };
+module.exports = { writingSchema, parseVisual, serializer, validLink, pictureAttributes, editorImageSource };
