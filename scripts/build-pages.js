@@ -82,13 +82,35 @@ async function collectArticles(contentDir) {
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
 }
 
+const dates = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeZone: "Asia/Shanghai" });
+
+function publishedTime(iso, className) {
+  return `<time class="${className}" datetime="${iso}">${dates.format(new Date(iso))}</time>`;
+}
+
+function staticArchive(articles) {
+  const items = articles.map(({ id, title, summary, publishedAt }) => `
+    <li class="entry"><a href="articles/${id}/">
+      ${publishedTime(publishedAt, "entry-meta")}
+      <div class="entry-copy"><h3>${escapeHtml(title)}</h3>${summary ? `<p>${escapeHtml(summary)}</p>` : ""}</div>
+    </a></li>`);
+  return `<section class="archive" id="articles">
+    <div class="section-head"><div class="archive-heading"><h1>最新文章</h1></div></div>
+    <ul class="entries">${items.join("")}</ul>
+  </section>`;
+}
+
 function staticPage(template, data, base) {
   const title = data.article ? `${data.article.title} · 纸间` : "纸间 · Paper & Pixels";
   // The HTML is already present in the document, including any embedded images.
   const payload = escapeHtml(JSON.stringify(data.article ? { article: publicArticle(data.article) } : data));
   const fallback = data.article
-    ? `<article class="reading-page"><a href="../../#articles">← 返回文章列表</a><h1>${escapeHtml(data.article.title)}</h1><div class="prose">${data.article.html}</div></article>`
-    : `<section class="archive" id="articles"><h1>最新文章</h1><ul>${data.articles.map(({ id, title }) => `<li><a href="articles/${id}/">${escapeHtml(title)}</a></li>`).join("")}</ul></section>`;
+    ? `<article class="reading-page">
+        <a class="back-link" href="../../#articles">← 返回文章列表</a>
+        <header class="article-head">${publishedTime(data.article.publishedAt, "article-meta")}<h1>${escapeHtml(data.article.title)}</h1></header>
+        <div class="prose">${data.article.html}</div>
+      </article>`
+    : staticArchive(data.articles);
   return template
     .replace(/^[^\S\r\n]*<a class="nav-(?:admin|storage)"[^\r\n]+\r?\n/gm, "")
     .replaceAll(/(href|src)="\/(?!\/)/g, (_, attr) => `${attr}="${base}`)
@@ -121,7 +143,7 @@ async function exportPages(directory, { contentDir = snapshotDirectory, baseUrl 
   await fs.mkdir(path.join(directory, "art"), { recursive: true });
   for (const name of [
     "styles.css", "app.js", "fonts/HuiwenFirst.woff2", "fonts/HuWenMingChaoTi.woff2", "fonts/NOTICE.txt",
-    "art/mark.svg", "art/river.webp", "art/journal.webp", "art/lane.webp", "art/typewriter.webp",
+    "art/mark.svg",
   ]) {
     await fs.copyFile(path.join(assets, name), path.join(directory, name));
   }

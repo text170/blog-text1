@@ -8,7 +8,8 @@ const snapshot = staticTemplate ? JSON.parse(staticTemplate.content.textContent)
 const sessionChanges = !snapshot && 'BroadcastChannel' in window ? new BroadcastChannel('paper-pixels:session') : null;
 const siteHome = snapshot ? new URL(".", document.currentScript.src).pathname : "/";
 const siteTitle = '纸间 · Paper & Pixels';
-const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone: 'Asia/Shanghai' });
+const timeZone = 'Asia/Shanghai';
+const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone });
 let currentPage;
 const editing = { hasChanges: () => false };
 let activeLocation = new URL(location.href);
@@ -105,20 +106,20 @@ function statePage(heading, message, type, retry) {
 }
 
 const homeMarkup = `
-  <section class="hero" aria-labelledby="home-title">
-    <div class="hero-copy">
-      <p class="journal-kicker" lang="en">Personal Journal</p>
-      <h1 id="home-title">在纸页与像素之间<span>。</span></h1>
-      <p class="hero-intro">关于设计、技术与日常的随笔。<br>在快速滚动的世界里，留一点时间慢慢读。</p>
-      <div class="hero-actions">
-        <a class="hero-link" href="#articles">浏览文章<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v14m-6-6 6 6 6-6"/></svg></a>
-        <button type="button" class="subscribe" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none"/><path d="M3 9a8 8 0 0 1 8 8M3 3a14 14 0 0 1 14 14"/></svg>订阅更新</button>
-      </div>
+  <header class="journal-intro">
+    <div>
+      <h1>在纸页与像素之间<span>。</span></h1>
+      <p>关于设计、技术与日常的随笔。</p>
     </div>
-  </section>
+    <time class="journal-clock" aria-live="off">
+      <span class="clock-date"></span>
+      <span class="clock-row">北京时间 <span class="clock-time"></span></span>
+    </time>
+  </header>
   <section id="articles" class="archive" aria-labelledby="archive-title" tabindex="-1">
     <div class="section-head">
       <div class="archive-heading"><h2 id="archive-title">最新文章</h2><p class="section-count" id="entry-count" role="status"></p></div>
+      <button type="button" class="subscribe" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none"/><path d="M3 9a8 8 0 0 1 8 8M3 3a14 14 0 0 1 14 14"/></svg>订阅更新</button>
       <form class="archive-filters" role="search" aria-label="搜索文章" hidden>
         <label class="archive-search">
           <svg width="18" height="18" viewBox="0 0 22 22" aria-hidden="true"><circle cx="9.5" cy="9.5" r="6.8"/><path d="m14.5 14.5 5 5"/></svg>
@@ -129,14 +130,6 @@ const homeMarkup = `
           <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><path d="m4.5 7 4.5 4.5L13.5 7"/></svg>
         </label>
         <button type="reset" class="text-action reset-filter" hidden>清空筛选</button>
-        <div class="view-switch" role="group" aria-label="文章视图">
-          <button type="button" data-view="grid" title="卡片视图" aria-label="卡片视图" aria-pressed="true">
-            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>
-          </button>
-          <button type="button" data-view="list" title="列表视图" aria-label="列表视图" aria-pressed="false">
-            <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h11M7 10h11M7 16h11M2 4h1M2 10h1M2 16h1"/></svg>
-          </button>
-        </div>
       </form>
     </div>
     <div id="entry-results" aria-busy="true"></div>
@@ -170,62 +163,44 @@ function subscribeDialog() {
   dialog.showModal();
 }
 
-// Keep each illustration stable when searching, sorting or publishing a new post.
-const covers = ['journal', 'lane', 'typewriter'];
-const demoCovers = new Map([
-  ['0e8f08b7-6e41-4f62-8d11-c3c43418b1ad', 'journal'],
-  ['8db1fb1e-e2a0-4c13-85c9-169e96c99ee8', 'lane'],
-  ['b483701c-02cd-442a-bec3-27a4fd46ba18', 'typewriter'],
-]);
-
-function coverArt(article, index = 0) {
-  const name = demoCovers.get(article.id) ?? covers[parseInt(article.id.slice(0, 6), 16) % covers.length];
-  const image = element('img');
-  image.alt = '';
-  image.width = 900;
-  image.height = 450;
-  image.decoding = 'async';
-  image.loading = index < 3 ? 'eager' : 'lazy';
-  image.src = siteHome + 'art/' + name + '.webp';
-  return image;
+function startClock(signal) {
+  const clock = main.querySelector('.journal-clock');
+  const day = clock.querySelector('.clock-date');
+  const time = clock.querySelector('.clock-time');
+  const calendar = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeZone });
+  const hours = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium', hourCycle: 'h23', timeZone });
+  let timer;
+  function update() {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    const now = new Date();
+    clock.dateTime = now.toISOString();
+    const dateLabel = calendar.format(now);
+    if (day.textContent !== dateLabel) day.textContent = dateLabel;
+    time.textContent = hours.format(now);
+    timer = setTimeout(update, 1000 - now.getMilliseconds());
+  }
+  document.addEventListener('visibilitychange', update, { signal });
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  update();
 }
 
-function entryCard(article, index) {
+function entryRow(article, index) {
   const entry = element('li', 'entry');
   const link = anchor('', articlePath(article.id));
   link.setAttribute('aria-labelledby', `entry-title-${index}`);
-  const art = element('div', 'entry-art');
-  art.append(coverArt(article, index));
+  const meta = publishedTime(article.publishedAt);
+  meta.className = 'entry-meta';
   const copy = element('div', 'entry-copy');
-  const meta = element('div', 'entry-meta');
-  meta.append(publishedTime(article.publishedAt));
   const heading = element('h3', '', article.title);
   heading.id = `entry-title-${index}`;
   const arrow = element('span', 'entry-arrow');
   arrow.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>';
-  copy.append(meta, heading, arrow);
+  copy.append(heading);
   if (article.summary) copy.append(element('p', '', article.summary));
-  link.append(art, copy);
+  link.append(meta, copy, arrow);
   entry.append(link);
   return entry;
-}
-
-function initViews(filters, results) {
-  const key = 'paper-pixels:archive-view';
-  const buttons = filters.querySelectorAll('[data-view]');
-  function apply(mode) {
-    results.dataset.layout = mode === 'list' ? 'list' : 'grid';
-    for (const button of buttons) {
-      button.setAttribute('aria-pressed', String(button.dataset.view === results.dataset.layout));
-    }
-  }
-  try { apply(localStorage.getItem(key)); } catch { apply('grid'); }
-  for (const button of buttons) {
-    button.addEventListener('click', () => {
-      apply(button.dataset.view);
-      try { localStorage.setItem(key, button.dataset.view); } catch { /* Session only. */ }
-    });
-  }
 }
 
 function searchText(text) {
@@ -242,8 +217,7 @@ function showEntries(articles, count, results) {
   const search = filters.querySelector('#entry-search');
   const year = filters.querySelector('#entry-year');
   const reset = filters.querySelector('[type=reset]');
-  initViews(filters, results);
-  const formatYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' });
+  const formatYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone });
   const entries = articles.map((article, index) => {
     const date = Date.parse(article.publishedAt);
     return {
@@ -272,7 +246,7 @@ function showEntries(articles, count, results) {
     more.classList.add('more-entries');
     let shown = 0;
     function appendBatch(focus = false) {
-      const batch = matches.slice(shown, shown + 12).map(({ article, index }) => entryCard(article, index));
+      const batch = matches.slice(shown, shown + 12).map(({ article, index }) => entryRow(article, index));
       shown += batch.length;
       list.append(...batch);
       more.hidden = shown === matches.length;
@@ -301,6 +275,7 @@ function showEntries(articles, count, results) {
 
 async function home(signal) {
   main.innerHTML = homeMarkup; // Static document markup only.
+  startClock(signal);
   main.querySelector('.subscribe').addEventListener('click', subscribeDialog);
   const results = main.querySelector('#entry-results');
   const count = main.querySelector('#entry-count');
@@ -395,7 +370,6 @@ async function reading(id, signal) {
     head.append(meta, element('h1', '', article.title));
     if (article.summary) head.append(element('p', '', article.summary));
     page.append(articleTools(article.id), head);
-    if (demoCovers.has(article.id)) page.append(coverArt(article));
     appendContents(page, prose);
     page.append(prose, anchor('← 更多文章', siteHome + '#articles', 'reading-end'));
     main.replaceChildren(page);

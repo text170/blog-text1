@@ -19,12 +19,19 @@ test("GitHub Pages export includes public deep links only and uses relative path
   assert.ok(home.includes('<template id="static-blog">'));
   assert.ok(!home.includes('class="nav-admin"'));
   assert.ok(!home.includes('class="nav-storage"'));
-  const expected = articles.filter((article) => article.status === "published");
+  const expected = articles.filter((article) => article.status === "published")
+    .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   assert.deepEqual((await fs.readdir(path.join(out, "articles"))).sort(), expected.map(({ id }) => id).sort());
-  for (const { id, title } of expected) {
-    assert.ok(home.includes(`href="articles/${id}/"`));
+  const fallback = home.split('<template id="static-blog">')[0];
+  const items = [...fallback.matchAll(/<li class="entry">(.*?)<\/li>/gs)].map((match) => match[1]);
+  assert.equal(items.length, expected.length);
+  for (const [index, { id, title, publishedAt }] of expected.entries()) {
+    assert.ok(items[index].includes(`href="articles/${id}/"`));
+    assert.ok(items[index].includes(title));
+    assert.ok(items[index].includes(`datetime="${publishedAt}"`));
     const page = await fs.readFile(path.join(out, "articles", id, "index.html"), "utf8");
     assert.ok(page.includes('src="../../app.js"'));
+    assert.ok(page.includes(`datetime="${publishedAt}"`));
     assert.doesNotMatch(page, /class="nav-(admin|storage)"/);
     assert.ok(page.includes('href="../../feed.xml"'));
     assert.ok(feed.includes(`href="https://text170.github.io/blog-text1/articles/${id}/"`));
@@ -36,8 +43,7 @@ test("GitHub Pages export includes public deep links only and uses relative path
   }
   assert.deepEqual((await fs.readdir(out)).sort(), [".nojekyll", "app.js", "art", "articles", "feed.xml", "fonts", "index.html", "styles.css"]);
   assert.ok(home.includes('href="./art/mark.svg"'));
-  assert.deepEqual((await fs.readdir(path.join(out, "art"))).sort(),
-    ["journal.webp", "lane.webp", "mark.svg", "river.webp", "typewriter.webp"]);
+  assert.deepEqual(await fs.readdir(path.join(out, "art")), ["mark.svg"]);
 });
 
 test("GitHub Pages ships the complete webfont and attribution beside the stylesheet", async (t) => {

@@ -85,9 +85,14 @@ test("administrator can save, preview, publish and withdraw a persisted article"
   assert.ok(html.includes("<strong>加粗</strong>"));
   assert.doesNotMatch(html, /<script/);
 
+  const beforePublish = Date.now();
   const published = await send(adminUrl, "PUT", { ...draft, status: "published" }, { cookie });
   assert.equal(published.status, 200);
-  assert.ok((await published.json()).article.publishedAt);
+  const { publishedAt, updatedAt } = (await published.json()).article;
+  assert.ok(Date.parse(publishedAt) >= beforePublish && Date.parse(publishedAt) <= Date.now());
+  assert.equal(updatedAt, publishedAt);
+  const edited = await send(adminUrl, "PUT", { ...draft, status: "published", summary: "新版摘要" }, { cookie });
+  assert.equal((await edited.json()).article.publishedAt, publishedAt);
   assert.equal((await (await get(publicUrl)).json()).article.html, html);
   assert.ok((await (await get("/api/articles")).json()).articles.some(({ id }) => id === article.id));
 
